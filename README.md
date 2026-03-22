@@ -1,54 +1,94 @@
 # Sentinel MCP
 
-Sentinel MCP is a TypeScript MCP server that sits between an autonomous agent and Circle transaction execution. It exposes guarded financial tools, enforces Redis-backed non-bypassable guardrails, notarizes transaction intent hashes to Hedera Consensus Service, and provides a small diagnostics CLI.
+Sentinel MCP is a TypeScript MCP server for guarded crypto treasury operations. It sits between an autonomous agent and a treasury provider, applies Redis-backed guardrails, notarizes every successful intent hash to Hedera Consensus Service, and exposes a small diagnostics CLI for humans.
 
-## Features
+## What It Does
 
-- MCP tools:
+- Exposes two MCP tools:
   - `guarded_transfer`
   - `guarded_refund`
-- Per-agent idempotency lock and cached response handling
-- Redis sliding-window guardrails:
-  - max `$500.00` per transaction
-  - max `$2,000.00` per 24 hours
-  - max `5` transactions per minute
-- Hedera HCS notarization before provider execution
-- Circle provider integration
-- CLI diagnostics for budget status, budget reset, and Hedera mirror verification
+- Enforces non-bypassable Redis guardrails:
+  - idempotency lock and cached responses
+  - `$500.00` max per transaction
+  - `$2,000.00` max per rolling 24 hours
+  - `5` transactions per rolling minute
+- Hashes canonical intent payloads with SHA-256 and submits them to Hedera HCS before provider execution
+- Supports multiple providers behind a normalized capability layer
+- Ships a CLI for status, budget reset, and Hedera verification
+- Enforces `100%` coverage for the `src/` runtime tree via Vitest
+
+## Provider Model
+
+Sentinel is capabilities-first. MCP tools stay generic and the active treasury backend is selected at startup.
+
+Current providers:
+
+- `circle`
+  - supports `guarded_transfer`
+  - supports `guarded_refund`
+- `coinbase`
+  - supports `guarded_transfer`
+  - does not support `guarded_refund`
+
+If a provider does not support a tool, Sentinel returns a structured `UNSUPPORTED_CAPABILITY` error instead of attempting to emulate behavior.
 
 ## Requirements
 
 - Node.js `>=22`
 - Redis
 - Hedera topic and operator credentials
-- Circle API credentials and a funded source wallet
+- Provider credentials:
+  - Circle API key and wallet for `circle`
+  - Coinbase CDP API key, wallet secret, source address, and USDC contract for `coinbase`
 
 ## Installation
 
 ```bash
 npm install
+cp .env.example .env
 ```
 
 ## Configuration
 
-Set these environment variables before running the MCP server or CLI:
+Shared configuration:
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `REDIS_URL` | No | `redis://127.0.0.1:6379` | Redis connection string used for idempotency, velocity windows, and audit metadata. |
-| `HEDERA_NETWORK` | No | `testnet` | Hedera network. Supported values: `testnet`, `mainnet`. |
-| `HEDERA_OPERATOR_ID` | Yes | None | Hedera operator account ID used for HCS submissions. |
-| `HEDERA_OPERATOR_KEY` | Yes | None | Private key for the Hedera operator account. |
-| `HEDERA_TOPIC_ID` | Yes | None | Hedera Consensus Service topic ID used for intent notarization. |
-| `HEDERA_MIRROR_NODE_URL` | No | Network-specific public mirror node | Mirror node base URL used by the CLI verify command. |
-| `CIRCLE_API_KEY` | Yes | None | Circle API key. |
-| `CIRCLE_ENVIRONMENT` | No | `sandbox` | Circle environment. Supported values: `sandbox`, `production`. |
-| `CIRCLE_WALLET_ID` | Yes | None | Source Circle wallet used for guarded transfers. |
-| `CIRCLE_CHAIN` | No | `ETH` | Circle blockchain code for transfer destinations, for example `ETH`, `BASE`, `POLY`. |
+| `SENTINEL_PROVIDER` | No | `circle` | Active provider. Supported values: `circle`, `coinbase`. |
+| `REDIS_URL` | No | `redis://127.0.0.1:6379` | Redis connection string. |
+| `HEDERA_NETWORK` | No | `testnet` | Hedera network. |
+| `HEDERA_OPERATOR_ID` | Yes | None | Hedera operator account ID. |
+| `HEDERA_OPERATOR_KEY` | Yes | None | Hedera operator private key. |
+| `HEDERA_TOPIC_ID` | Yes | None | Hedera HCS topic for audit hashes. |
+| `HEDERA_MIRROR_NODE_URL` | No | Network default | Mirror node base URL for `sentinel verify`. |
 
-Example:
+Circle provider configuration:
+
+| Variable | Required When | Default | Description |
+| --- | --- | --- | --- |
+| `CIRCLE_API_KEY` | `SENTINEL_PROVIDER=circle` | None | Circle API key. |
+| `CIRCLE_ENVIRONMENT` | No | `sandbox` | Circle environment: `sandbox` or `production`. |
+| `CIRCLE_WALLET_ID` | `SENTINEL_PROVIDER=circle` | None | Source Circle wallet ID. |
+| `CIRCLE_CHAIN` | No | `ETH` | Circle blockchain code, for example `ETH`, `BASE`, `POLY`. |
+
+Coinbase provider configuration:
+
+| Variable | Required When | Default | Description |
+| --- | --- | --- | --- |
+| `COINBASE_API_KEY_ID` | `SENTINEL_PROVIDER=coinbase` | None | Coinbase CDP API key ID. |
+| `COINBASE_API_KEY_SECRET` | `SENTINEL_PROVIDER=coinbase` | None | Coinbase CDP API key secret. |
+| `COINBASE_WALLET_SECRET` | `SENTINEL_PROVIDER=coinbase` | None | Coinbase wallet secret used for signed writes. |
+| `COINBASE_BASE_PATH` | No | CDP default | Override for the Coinbase CDP API base URL. |
+| `COINBASE_SOURCE_ADDRESS` | `SENTINEL_PROVIDER=coinbase` | None | EVM account address that submits transfers. |
+| `COINBASE_NETWORK` | No | `base-sepolia` | Coinbase EVM network. Supported values: `base`, `base-sepolia`, `ethereum`, `ethereum-sepolia`, `avalanche`, `polygon`, `optimism`, `arbitrum`. |
+| `COINBASE_USDC_CONTRACT_ADDRESS` | `SENTINEL_PROVIDER=coinbase` | None | ERC-20 contract address used for USDC transfers. |
+
+## Quick Start
+
+Circle:
 
 ```bash
+export SENTINEL_PROVIDER=circle
 export REDIS_URL=redis://127.0.0.1:6379
 export HEDERA_NETWORK=testnet
 export HEDERA_OPERATOR_ID=0.0.12345
@@ -58,6 +98,23 @@ export CIRCLE_API_KEY=YOUR_CIRCLE_API_KEY
 export CIRCLE_ENVIRONMENT=sandbox
 export CIRCLE_WALLET_ID=1008946325
 export CIRCLE_CHAIN=ETH
+```
+
+Coinbase:
+
+```bash
+export SENTINEL_PROVIDER=coinbase
+export REDIS_URL=redis://127.0.0.1:6379
+export HEDERA_NETWORK=testnet
+export HEDERA_OPERATOR_ID=0.0.12345
+export HEDERA_OPERATOR_KEY=302e020100300506032b657004220420...
+export HEDERA_TOPIC_ID=0.0.67890
+export COINBASE_API_KEY_ID=YOUR_CDP_API_KEY_ID
+export COINBASE_API_KEY_SECRET=YOUR_CDP_API_KEY_SECRET
+export COINBASE_WALLET_SECRET=YOUR_CDP_WALLET_SECRET
+export COINBASE_SOURCE_ADDRESS=0x1111111111111111111111111111111111111111
+export COINBASE_NETWORK=base-sepolia
+export COINBASE_USDC_CONTRACT_ADDRESS=0x2222222222222222222222222222222222222222
 ```
 
 ## Running
@@ -79,6 +136,7 @@ Tests:
 
 ```bash
 npm test
+npm run test:coverage
 ```
 
 CLI:
@@ -92,8 +150,6 @@ npm run cli -- verify 0.0.67890 42
 ## MCP Tool Contracts
 
 ### `guarded_transfer`
-
-Moves funds from the configured Circle wallet to an external blockchain address.
 
 Input:
 
@@ -112,17 +168,20 @@ Successful response:
 ```json
 {
   "status": "PENDING",
+  "provider": "circle",
   "provider_status": "pending",
   "provider_reference_id": "886f7d1f-8d14-4624-a6c2-f464d4d7a0a1",
   "idempotency_key": "8fc148c1-bfc9-4d4b-b38c-03d032521861",
   "hedera_consensus_timestamp": "2026-03-22T08:00:00.000Z",
-  "hedera_sequence_number": "42"
+  "hedera_sequence_number": "42",
+  "provider_metadata": {
+    "chain": "ETH",
+    "source_wallet_id": "1008946325"
+  }
 }
 ```
 
 ### `guarded_refund`
-
-Creates a guarded refund request using the provider reference supplied in `transfer_id`.
 
 Input:
 
@@ -141,60 +200,60 @@ Successful response:
 ```json
 {
   "status": "PENDING",
+  "provider": "circle",
   "provider_status": "pending",
   "provider_reference_id": "e6e2e0eb-ec32-4638-a6d7-bd28d36edc14",
   "idempotency_key": "76337e50-d202-4ad8-a1b7-53e10bebe2cb",
   "hedera_consensus_timestamp": "2026-03-22T08:00:05.000Z",
-  "hedera_sequence_number": "43"
+  "hedera_sequence_number": "43",
+  "provider_metadata": {
+    "payment_id": "886f7d1f-8d14-4624-a6c2-f464d4d7a0a1"
+  }
 }
 ```
 
-### Error responses
+### Structured Errors
 
-Sentinel can return these structured tool errors:
+Sentinel can return:
 
 - `IDEMPOTENCY_CONFLICT`
 - `BUDGET_EXCEEDED`
 - `RATE_LIMITED`
+- `INVALID_REQUEST`
 - `INVALID_DESTINATION`
 - `PROVIDER_ERROR`
 - `AUDIT_FAILURE`
+- `UNSUPPORTED_CAPABILITY`
 
 Example:
 
 ```json
 {
-  "error": "BUDGET_EXCEEDED",
-  "message": "Daily velocity limit exceeded.",
-  "idempotency_key": "df400991-04c8-44ff-b637-37f0656f6e84",
+  "error": "UNSUPPORTED_CAPABILITY",
+  "message": "Provider \"coinbase\" does not support guarded refunds.",
+  "idempotency_key": "76337e50-d202-4ad8-a1b7-53e10bebe2cb",
   "retryable": false
 }
 ```
 
 ## Guardrail Flow
 
-For each successful request path, Sentinel executes the following sequence:
-
-1. Validate the incoming MCP payload.
-2. Check Redis for a cached response under the same `agent_id` and `idempotency_key`.
+1. Validate the MCP payload.
+2. Return a cached response immediately when `agent_id` and `idempotency_key` match a prior completed request.
 3. Acquire a Redis idempotency lock with a 24-hour TTL.
-4. Enforce:
-   - `$500` max per transaction
-   - `$2,000` max per rolling 24 hours
-   - `5` transactions per rolling minute
-5. Build the canonical Hedera intent payload:
+4. Enforce the rolling amount and rate limits with a Redis Lua script.
+5. Build the canonical Hedera payload:
    - `agent_id`
    - `tool`
    - `amount`
    - `destination`
    - `idempotency_key`
    - `timestamp`
-6. SHA-256 hash the canonical JSON payload.
-7. Submit the hash to Hedera HCS.
-8. Execute the provider action through Circle.
-9. Cache the final structured response in Redis.
+6. SHA-256 hash that payload and submit the hash to Hedera HCS.
+7. Execute the active provider action.
+8. Cache the final structured response in Redis.
 
-Duplicate requests with the same `agent_id` and `idempotency_key` return the cached response and do not hit Hedera or Circle again.
+Duplicate requests with the same `agent_id` and `idempotency_key` return the cached response and do not hit Hedera or the provider again.
 
 ## Redis State Model
 
@@ -206,11 +265,9 @@ Sentinel stores state under per-agent keys:
 - `sentinel:{agent_id}:velocity:count`
 - `sentinel:{agent_id}:audit:recent`
 
-The guardrail checks are enforced atomically through a Redis Lua script.
-
 ## Hedera Audit Trail
 
-Sentinel notarizes the SHA-256 hash of a canonical JSON payload shaped like:
+Successful requests submit the SHA-256 hash of a canonical JSON payload shaped like:
 
 ```json
 {
@@ -223,40 +280,31 @@ Sentinel notarizes the SHA-256 hash of a canonical JSON payload shaped like:
 }
 ```
 
-The tool response includes:
+Every successful tool response includes:
 
 - `hedera_consensus_timestamp`
 - `hedera_sequence_number`
 
-The CLI `verify` command queries the configured Hedera mirror node for a topic message by topic ID and sequence number.
+## Provider Notes
 
-## Circle Integration
-
-Sentinel uses the Circle Node SDK:
+Circle:
 
 - `guarded_transfer` calls `circle.transfers.createTransfer(...)`
 - `guarded_refund` calls `circle.payments.refundPayment(...)`
 
-The MCP `idempotency_key` is forwarded directly to Circle to preserve end-to-end idempotency.
+Coinbase:
+
+- `guarded_transfer` uses Coinbase CDP EVM transaction sending and encodes an ERC-20 `transfer(...)` call against the configured USDC contract
+- `guarded_refund` is intentionally unsupported today
 
 ## CLI Commands
 
-### `sentinel status --agent-id <id>`
-
-Returns JSON containing:
-
-- `daily_spent`
-- `daily_remaining`
-- `transactions_last_minute`
-- recent Hedera audit records for the agent
-
-### `sentinel reset-budget --agent-id <id>`
-
-Deletes the rolling budget keys for the target agent.
-
-### `sentinel verify <topicId> <sequenceNumber>`
-
-Queries the Hedera mirror node for the specified topic message.
+- `sentinel status --agent-id <id>`
+  - prints `daily_spent`, `daily_remaining`, `transactions_last_minute`, and recent Hedera audit entries
+- `sentinel reset-budget --agent-id <id>`
+  - deletes the rolling amount and rate windows for the agent
+- `sentinel verify <topicId> <sequenceNumber>`
+  - fetches a Hedera mirror node topic message by topic and sequence number
 
 ## Project Structure
 
@@ -264,7 +312,8 @@ Queries the Hedera mirror node for the specified topic message.
 - `src/cli.ts`: diagnostics CLI
 - `src/server.ts`: MCP tool registration
 - `src/tools.ts`: guarded operation orchestration
+- `src/provider.ts`: normalized provider contract
+- `src/circle.ts`: Circle adapter
+- `src/coinbase.ts`: Coinbase CDP adapter
 - `src/budget.ts`: Redis idempotency, rate limiting, and audit status store
 - `src/hedera.ts`: Hedera hashing, submission, and mirror verification
-- `src/circle.ts`: Circle provider adapter
-- `test/tools.test.ts`: unit tests for guardrails, idempotency, and Hedera publishing
