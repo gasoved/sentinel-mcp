@@ -21,6 +21,7 @@ export interface GuardedRefundInput {
 export interface GuardedOperationResult {
   [key: string]: unknown;
   status: GuardedOperationStatus;
+  hederaSequenceNumber: string;
 }
 
 export interface GuardedOperationErrorResult {

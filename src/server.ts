@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { consoleLogger, type Logger } from "./logger.js";
 import { createBudgetChecker, type BudgetRedisClient } from "./budget.js";
+import { createHederaPublisher, type HederaSubmitter } from "./hedera.js";
 import {
   guardedRefundSchema,
   guardedTransferSchema,
@@ -26,6 +27,7 @@ function toToolResponse(result: { [key: string]: unknown }) {
 
 export function createServer(
   redisClient: BudgetRedisClient,
+  hederaSubmitter: HederaSubmitter,
   logger: Logger = consoleLogger
 ): McpServer {
   const server = new McpServer({
@@ -34,7 +36,8 @@ export function createServer(
   });
   const dependencies = {
     logger,
-    checkBudget: createBudgetChecker(redisClient)
+    checkBudget: createBudgetChecker(redisClient),
+    publishToolEvent: createHederaPublisher(hederaSubmitter)
   };
 
   server.registerTool(

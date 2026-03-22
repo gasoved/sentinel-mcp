@@ -8,6 +8,7 @@ import type {
 } from "./types.js";
 import type { Logger } from "./logger.js";
 import type { CheckBudget } from "./budget.js";
+import type { PublishToolEvent } from "./hedera.js";
 
 export const guardedTransferSchema = z.object({
   requestId: z.string().min(1),
@@ -29,6 +30,7 @@ export const guardedRefundSchema = z.object({
 export interface ToolDependencies {
   logger: Logger;
   checkBudget: CheckBudget;
+  publishToolEvent: PublishToolEvent;
 }
 
 export async function handleGuardedTransfer(
@@ -42,7 +44,13 @@ export async function handleGuardedTransfer(
     return budgetError;
   }
 
-  return { status: "PENDING" };
+  const hederaSequenceNumber = await dependencies.publishToolEvent({
+    toolName: "guarded_transfer",
+    amount: input.amount,
+    requestId: input.requestId
+  });
+
+  return { status: "PENDING", hederaSequenceNumber };
 }
 
 export async function handleGuardedRefund(
@@ -56,5 +64,11 @@ export async function handleGuardedRefund(
     return budgetError;
   }
 
-  return { status: "PENDING" };
+  const hederaSequenceNumber = await dependencies.publishToolEvent({
+    toolName: "guarded_refund",
+    amount: input.amount,
+    requestId: input.requestId
+  });
+
+  return { status: "PENDING", hederaSequenceNumber };
 }
