@@ -27,7 +27,11 @@ describe("provider implementations and config", () => {
     });
 
     expect(config.provider).toBe("circle");
+    expect(config.transport).toBe("stdio");
     expect(config.circleEnvironment).toBe("production");
+    expect(config.httpHost).toBe("127.0.0.1");
+    expect(config.httpPort).toBe(3000);
+    expect(config.httpAuthMode).toBe("disabled");
     expect(config.coinbaseNetwork).toBe("base-sepolia");
   });
 
@@ -48,6 +52,27 @@ describe("provider implementations and config", () => {
     expect(config.provider).toBe("coinbase");
     expect(config.coinbaseNetwork).toBe("base");
     expect(config.hederaMirrorNodeUrl).toContain("testnet");
+  });
+
+  it("loads HTTP transport config and bearer auth settings", () => {
+    const config = loadConfig({
+      SENTINEL_TRANSPORT: "http",
+      SENTINEL_HTTP_HOST: "0.0.0.0",
+      SENTINEL_HTTP_PORT: "8080",
+      SENTINEL_HTTP_AUTH_MODE: "bearer",
+      SENTINEL_HTTP_BEARER_TOKEN: "secret-token",
+      HEDERA_OPERATOR_ID: "0.0.1",
+      HEDERA_OPERATOR_KEY: "hedera-key",
+      HEDERA_TOPIC_ID: "0.0.2",
+      CIRCLE_API_KEY: "circle-key",
+      CIRCLE_WALLET_ID: "wallet-1"
+    });
+
+    expect(config.transport).toBe("http");
+    expect(config.httpHost).toBe("0.0.0.0");
+    expect(config.httpPort).toBe(8080);
+    expect(config.httpAuthMode).toBe("bearer");
+    expect(config.httpBearerToken).toBe("secret-token");
   });
 
   it("uses mainnet defaults and reports missing required env vars", () => {
@@ -82,6 +107,50 @@ describe("provider implementations and config", () => {
         CIRCLE_CHAIN: "unknown"
       })
     ).toThrow("Unsupported CIRCLE_CHAIN value");
+
+    expect(() =>
+      loadConfig({
+        SENTINEL_TRANSPORT: "socket",
+        HEDERA_OPERATOR_ID: "0.0.1",
+        HEDERA_OPERATOR_KEY: "hedera-key",
+        HEDERA_TOPIC_ID: "0.0.2",
+        CIRCLE_API_KEY: "circle-key",
+        CIRCLE_WALLET_ID: "wallet-1"
+      })
+    ).toThrow("Unsupported SENTINEL_TRANSPORT value");
+
+    expect(() =>
+      loadConfig({
+        SENTINEL_HTTP_PORT: "99999",
+        HEDERA_OPERATOR_ID: "0.0.1",
+        HEDERA_OPERATOR_KEY: "hedera-key",
+        HEDERA_TOPIC_ID: "0.0.2",
+        CIRCLE_API_KEY: "circle-key",
+        CIRCLE_WALLET_ID: "wallet-1"
+      })
+    ).toThrow("Unsupported SENTINEL_HTTP_PORT value");
+
+    expect(() =>
+      loadConfig({
+        SENTINEL_HTTP_AUTH_MODE: "digest",
+        HEDERA_OPERATOR_ID: "0.0.1",
+        HEDERA_OPERATOR_KEY: "hedera-key",
+        HEDERA_TOPIC_ID: "0.0.2",
+        CIRCLE_API_KEY: "circle-key",
+        CIRCLE_WALLET_ID: "wallet-1"
+      })
+    ).toThrow("Unsupported SENTINEL_HTTP_AUTH_MODE value");
+
+    expect(() =>
+      loadConfig({
+        SENTINEL_HTTP_AUTH_MODE: "bearer",
+        HEDERA_OPERATOR_ID: "0.0.1",
+        HEDERA_OPERATOR_KEY: "hedera-key",
+        HEDERA_TOPIC_ID: "0.0.2",
+        CIRCLE_API_KEY: "circle-key",
+        CIRCLE_WALLET_ID: "wallet-1"
+      })
+    ).toThrow("Missing required environment variable: SENTINEL_HTTP_BEARER_TOKEN");
 
     expect(() =>
       loadConfig({

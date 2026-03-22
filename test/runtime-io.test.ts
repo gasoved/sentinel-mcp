@@ -35,6 +35,37 @@ describe("server, cli, logger, and runtime helpers", () => {
     };
   }
 
+  function createBaseConfig(overrides: Record<string, unknown> = {}) {
+    return {
+      defaultTenantId: "default",
+      transport: "stdio",
+      provider: "circle",
+      redisUrl: "redis://127.0.0.1:6379",
+      controlPlaneDbPath: ":memory:",
+      httpHost: "127.0.0.1",
+      httpPort: 3000,
+      httpAuthMode: "disabled",
+      httpBearerToken: undefined,
+      hederaNetwork: "testnet",
+      hederaOperatorId: "0.0.1",
+      hederaOperatorKey: "key",
+      hederaTopicId: "0.0.2",
+      hederaMirrorNodeUrl: "https://mirror.test",
+      circleApiKey: "circle-key",
+      circleEnvironment: "sandbox",
+      circleWalletId: "wallet-1",
+      circleChain: "ETH",
+      coinbaseApiKeyId: undefined,
+      coinbaseApiKeySecret: undefined,
+      coinbaseWalletSecret: undefined,
+      coinbaseBasePath: undefined,
+      coinbaseSourceAddress: undefined,
+      coinbaseNetwork: "base-sepolia",
+      coinbaseUsdcContractAddress: undefined,
+      ...overrides
+    } as const;
+  }
+
   afterEach(() => {
     console.log = originalLog;
     console.error = originalError;
@@ -45,6 +76,7 @@ describe("server, cli, logger, and runtime helpers", () => {
     vi.unmock("../src/providers.js");
     vi.unmock("../src/policy.js");
     vi.unmock("../src/tenant.js");
+    vi.unmock("../src/http.js");
   });
 
   it("registers both MCP tools and returns structured results", async () => {
@@ -131,18 +163,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       callTool: vi.fn().mockResolvedValue({ content: [{ type: "text", text: "{}" }] }),
       close: vi.fn().mockResolvedValue(undefined)
     });
-    const config = {
-      hederaMirrorNodeUrl: "https://mirror.test",
-      provider: "circle",
-      redisUrl: "redis://127.0.0.1:6379",
-      hederaNetwork: "testnet",
-      hederaOperatorId: "0.0.1",
-      hederaOperatorKey: "key",
-      hederaTopicId: "0.0.2",
-      circleEnvironment: "sandbox",
-      circleChain: "ETH",
-      coinbaseNetwork: "base-sepolia"
-    } as const;
+    const config = createBaseConfig();
     const cli = createCli(
       config,
       guardrails,
@@ -188,22 +209,30 @@ describe("server, cli, logger, and runtime helpers", () => {
     expect(console.log).toHaveBeenCalled();
   });
 
+  it("uses the fallback default tenant id when CLI config omits it", async () => {
+    const guardrails = {
+      getStatus: vi.fn().mockResolvedValue({ ok: true }),
+      resetBudget: vi.fn().mockResolvedValue(undefined)
+    };
+    const cli = createCli(
+      {
+        ...createBaseConfig(),
+        defaultTenantId: undefined
+      } as never,
+      guardrails,
+      createControlPlaneStub()
+    );
+
+    await cli.parseAsync(["node", "sentinel", "status", "--agent-id", "agent-a"]);
+
+    expect(guardrails.getStatus).toHaveBeenCalledWith("default", "agent-a");
+  });
+
   it("rejects invalid CLI call input combinations", async () => {
     const inputFile = join(tmpdir(), `sentinel-call-${crypto.randomUUID()}.json`);
     writeFileSync(inputFile, "{}");
     const cli = createCli(
-      {
-        hederaMirrorNodeUrl: "https://mirror.test",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        circleEnvironment: "sandbox",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      } as const,
+      createBaseConfig(),
       {
         getStatus: vi.fn(),
         resetBudget: vi.fn()
@@ -286,22 +315,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       createGuardrailService: vi.fn().mockReturnValue("guardrails")
     }));
     vi.doMock("../src/config.js", () => ({
-      loadConfig: vi.fn().mockReturnValue({
-        defaultTenantId: "default",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        controlPlaneDbPath: ":memory:",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        hederaMirrorNodeUrl: "https://mirror.test",
-        circleApiKey: "circle-key",
-        circleEnvironment: "sandbox",
-        circleWalletId: "wallet-1",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      })
+      loadConfig: vi.fn().mockReturnValue(createBaseConfig())
     }));
     vi.doMock("../src/providers.js", () => ({
       getDefaultProviderBinding: vi.fn().mockReturnValue({
@@ -337,25 +351,13 @@ describe("server, cli, logger, and runtime helpers", () => {
 
     expect(runtime).toEqual({
       config: {
-        defaultTenantId: "default",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        controlPlaneDbPath: ":memory:",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        hederaMirrorNodeUrl: "https://mirror.test",
-        circleApiKey: "circle-key",
-        circleEnvironment: "sandbox",
-        circleWalletId: "wallet-1",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
+        ...createBaseConfig()
       },
       controlPlane: expect.anything(),
       redisClient: { url: "redis://127.0.0.1:6379" },
       hederaClient: "hedera-client",
-      server: "server"
+      server: "server",
+      createMcpServer: expect.any(Function)
     });
 
     vi.resetModules();
@@ -371,20 +373,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       Redis: vi.fn().mockImplementation(() => ({ quit }))
     }));
     vi.doMock("../src/config.js", () => ({
-      loadConfig: vi.fn().mockReturnValue({
-        defaultTenantId: "default",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        controlPlaneDbPath: ":memory:",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        hederaMirrorNodeUrl: "https://mirror.test",
-        circleEnvironment: "sandbox",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      })
+      loadConfig: vi.fn().mockReturnValue(createBaseConfig())
     }));
     vi.doMock("../src/budget.js", () => ({
       createGuardrailService: vi.fn().mockReturnValue({
@@ -492,18 +481,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       close: vi.fn().mockResolvedValue(undefined)
     });
     const cli = createCli(
-      {
-        hederaMirrorNodeUrl: "https://mirror.test",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        circleEnvironment: "sandbox",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      } as const,
+      createBaseConfig(),
       {
         getStatus: vi.fn(),
         resetBudget: vi.fn()
@@ -541,18 +519,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       close: vi.fn().mockResolvedValue(undefined)
     });
     const cli = createCli(
-      {
-        hederaMirrorNodeUrl: "https://mirror.test",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        circleEnvironment: "sandbox",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      } as const,
+      createBaseConfig(),
       {
         getStatus: vi.fn(),
         resetBudget: vi.fn()
@@ -580,18 +547,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       close: vi.fn().mockResolvedValue(undefined)
     });
     const cli = createCli(
-      {
-        hederaMirrorNodeUrl: "https://mirror.test",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        circleEnvironment: "sandbox",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      } as const,
+      createBaseConfig(),
       {
         getStatus: vi.fn(),
         resetBudget: vi.fn()
@@ -627,22 +583,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       Redis: vi.fn().mockImplementation(() => ({ url: "redis://127.0.0.1:6379" }))
     }));
     vi.doMock("../src/config.js", () => ({
-      loadConfig: vi.fn().mockReturnValue({
-        defaultTenantId: "default",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        controlPlaneDbPath: ":memory:",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        hederaMirrorNodeUrl: "https://mirror.test",
-        circleApiKey: "circle-key",
-        circleEnvironment: "sandbox",
-        circleWalletId: "wallet-1",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      })
+      loadConfig: vi.fn().mockReturnValue(createBaseConfig())
     }));
     vi.doMock("../src/budget.js", () => ({
       createGuardrailService: vi.fn().mockReturnValue("guardrails")
@@ -683,6 +624,69 @@ describe("server, cli, logger, and runtime helpers", () => {
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
+  it("runs the server main helper in HTTP mode and starts the HTTP listener", async () => {
+    const listen = vi.fn((_port, _host, callback: () => void) => callback());
+    vi.doMock("@modelcontextprotocol/sdk/server/stdio.js", () => ({
+      StdioServerTransport: vi.fn()
+    }));
+    vi.doMock("ioredis", () => ({
+      Redis: vi.fn().mockImplementation(() => ({ url: "redis://127.0.0.1:6379" }))
+    }));
+    vi.doMock("../src/config.js", () => ({
+      loadConfig: vi.fn().mockReturnValue(
+        createBaseConfig({
+          transport: "http",
+          httpHost: "0.0.0.0",
+          httpPort: 8080
+        })
+      )
+    }));
+    vi.doMock("../src/budget.js", () => ({
+      createGuardrailService: vi.fn().mockReturnValue("guardrails")
+    }));
+    vi.doMock("../src/providers.js", () => ({
+      getDefaultProviderBinding: vi.fn().mockReturnValue({
+        provider: "circle",
+        config: {}
+      }),
+      StoreBackedTenantTreasuryProviderResolver: vi
+        .fn()
+        .mockImplementation(() => "provider-resolver")
+    }));
+    vi.doMock("../src/tenant.js", () => ({
+      DefaultTenantResolver: vi.fn().mockImplementation(() => "tenant-resolver")
+    }));
+    vi.doMock("../src/policy.js", () => ({
+      StoreBackedTenantPolicyResolver: vi
+        .fn()
+        .mockImplementation(() => "policy-resolver")
+    }));
+    vi.doMock("../src/hedera.js", () => ({
+      createHederaClientFromEnv: vi.fn().mockReturnValue({
+        client: "hedera-client",
+        topicId: "topic-id"
+      }),
+      createHederaPublisher: vi.fn().mockReturnValue("publisher"),
+      HederaTopicSubmitter: vi.fn().mockImplementation(() => "submitter")
+    }));
+    vi.doMock("../src/server.js", () => ({
+      createServer: vi.fn().mockReturnValue({ connect: vi.fn() })
+    }));
+    vi.doMock("../src/http.js", () => ({
+      createHttpTransportServer: vi.fn().mockResolvedValue({
+        server: { listen }
+      })
+    }));
+
+    const { main } = await import("../src/index.js");
+    await main();
+
+    expect(listen).toHaveBeenCalledWith(8080, "0.0.0.0", expect.any(Function));
+    expect(console.log).toHaveBeenCalledWith(
+      "Sentinel MCP HTTP server listening on http://0.0.0.0:8080/mcp"
+    );
+  });
+
   it("submits Hedera topic messages and validates mirror responses", async () => {
     vi
       .spyOn(TopicMessageSubmitTransaction.prototype, "setTopicId")
@@ -720,6 +724,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       } as never);
 
     const publish = await submitter.submitIntent({
+      tenant_id: "default",
       agent_id: "agent-a",
       tool: "guarded_transfer",
       amount: 1,
@@ -736,6 +741,13 @@ describe("server, cli, logger, and runtime helpers", () => {
     });
     expect(verified).toEqual({ sequence_number: "42" });
     expect(createHederaClientFromEnv({
+      transport: "stdio",
+      provider: "circle",
+      redisUrl: "redis://127.0.0.1:6379",
+      controlPlaneDbPath: ":memory:",
+      httpHost: "127.0.0.1",
+      httpPort: 3000,
+      httpAuthMode: "disabled",
       hederaNetwork: "testnet",
       hederaOperatorId: "0.0.1",
       hederaOperatorKey:
@@ -743,6 +755,13 @@ describe("server, cli, logger, and runtime helpers", () => {
       hederaTopicId: "0.0.2"
     }).topicId.toString()).toBe("0.0.2");
     expect(createHederaClientFromEnv({
+      transport: "stdio",
+      provider: "circle",
+      redisUrl: "redis://127.0.0.1:6379",
+      controlPlaneDbPath: ":memory:",
+      httpHost: "127.0.0.1",
+      httpPort: 3000,
+      httpAuthMode: "disabled",
       hederaNetwork: "mainnet",
       hederaOperatorId: "0.0.1",
       hederaOperatorKey:
@@ -782,6 +801,7 @@ describe("server, cli, logger, and runtime helpers", () => {
 
     await expect(
       submitter.submitIntent({
+        tenant_id: "default",
         agent_id: "agent-a",
         tool: "guarded_transfer",
         amount: 1,
@@ -817,6 +837,7 @@ describe("server, cli, logger, and runtime helpers", () => {
 
     await expect(
       submitter.submitIntent({
+        tenant_id: "default",
         agent_id: "agent-a",
         tool: "guarded_transfer",
         amount: 1,

@@ -2,6 +2,9 @@ import { Chain } from "@circle-fin/circle-sdk";
 
 import type { ProviderName } from "./types.js";
 
+export type SentinelTransport = "stdio" | "http";
+export type SentinelHttpAuthMode = "disabled" | "bearer";
+
 type CoinbaseNetwork =
   | "base"
   | "base-sepolia"
@@ -14,9 +17,14 @@ type CoinbaseNetwork =
 
 export interface SentinelConfig {
   defaultTenantId: string;
+  transport: SentinelTransport;
   provider: ProviderName;
   redisUrl: string;
   controlPlaneDbPath: string;
+  httpHost: string;
+  httpPort: number;
+  httpAuthMode: SentinelHttpAuthMode;
+  httpBearerToken?: string;
   hederaNetwork: "testnet" | "mainnet";
   hederaOperatorId: string;
   hederaOperatorKey: string;
@@ -49,6 +57,48 @@ function getDefaultMirrorNodeUrl(network: "testnet" | "mainnet"): string {
   return network === "mainnet"
     ? "https://mainnet-public.mirrornode.hedera.com"
     : "https://testnet.mirrornode.hedera.com";
+}
+
+function parseTransport(value: string | undefined): SentinelTransport {
+  if (value === undefined || value === "stdio") {
+    return "stdio";
+  }
+
+  if (value === "http") {
+    return "http";
+  }
+
+  throw new Error(
+    `Unsupported SENTINEL_TRANSPORT value: ${value}. Expected one of stdio, http`
+  );
+}
+
+function parsePort(value: string | undefined, defaultValue: number): number {
+  if (value === undefined || value.trim() === "") {
+    return defaultValue;
+  }
+
+  const port = Number(value);
+
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Unsupported SENTINEL_HTTP_PORT value: ${value}. Expected a valid TCP port.`);
+  }
+
+  return port;
+}
+
+function parseHttpAuthMode(value: string | undefined): SentinelHttpAuthMode {
+  if (value === undefined || value === "disabled") {
+    return "disabled";
+  }
+
+  if (value === "bearer") {
+    return "bearer";
+  }
+
+  throw new Error(
+    `Unsupported SENTINEL_HTTP_AUTH_MODE value: ${value}. Expected one of disabled, bearer`
+  );
 }
 
 function parseCircleChain(value: string): Chain {
@@ -98,13 +148,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig
     env.HEDERA_NETWORK === "mainnet" ? "mainnet" : "testnet";
   const circleEnvironment =
     env.CIRCLE_ENVIRONMENT === "production" ? "production" : "sandbox";
+  const transport = parseTransport(env.SENTINEL_TRANSPORT);
   const provider = parseProvider(env.SENTINEL_PROVIDER);
+  const httpAuthMode = parseHttpAuthMode(env.SENTINEL_HTTP_AUTH_MODE);
 
   const config: SentinelConfig = {
     defaultTenantId: env.SENTINEL_DEFAULT_TENANT_ID ?? "default",
+    transport,
     provider,
     redisUrl: env.REDIS_URL ?? "redis://127.0.0.1:6379",
     controlPlaneDbPath: env.SENTINEL_DB_PATH ?? ".sentinel/control-plane.sqlite",
+    httpHost: env.SENTINEL_HTTP_HOST ?? "127.0.0.1",
+    httpPort: parsePort(env.SENTINEL_HTTP_PORT, 3000),
+    httpAuthMode,
+    httpBearerToken: env.SENTINEL_HTTP_BEARER_TOKEN,
     hederaNetwork,
     hederaOperatorId: requireEnv("HEDERA_OPERATOR_ID", env),
     hederaOperatorKey: requireEnv("HEDERA_OPERATOR_KEY", env),
@@ -138,6 +195,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig
       "COINBASE_USDC_CONTRACT_ADDRESS",
       env
     );
+  }
+
+  if (httpAuthMode === "bearer") {
+    config.httpBearerToken = requireEnv("SENTINEL_HTTP_BEARER_TOKEN", env);
   }
 
   return config;

@@ -43,6 +43,37 @@ describe("tenant, control plane, and provider helpers", () => {
     console.log = vi.fn();
   });
 
+  function createBaseConfig(overrides: Record<string, unknown> = {}) {
+    return {
+      defaultTenantId: "default",
+      transport: "stdio",
+      provider: "circle",
+      redisUrl: "redis://127.0.0.1:6379",
+      controlPlaneDbPath: ":memory:",
+      httpHost: "127.0.0.1",
+      httpPort: 3000,
+      httpAuthMode: "disabled",
+      httpBearerToken: undefined,
+      hederaNetwork: "testnet",
+      hederaOperatorId: "0.0.1",
+      hederaOperatorKey: "key",
+      hederaTopicId: "0.0.2",
+      hederaMirrorNodeUrl: "https://mirror.test",
+      circleApiKey: "circle-key",
+      circleEnvironment: "sandbox",
+      circleWalletId: "wallet-1",
+      circleChain: "ETH",
+      coinbaseApiKeyId: "coinbase-key-id",
+      coinbaseApiKeySecret: "coinbase-key-secret",
+      coinbaseWalletSecret: "coinbase-wallet-secret",
+      coinbaseBasePath: "https://coinbase.test",
+      coinbaseSourceAddress: "0x1111111111111111111111111111111111111111",
+      coinbaseNetwork: "base-sepolia",
+      coinbaseUsdcContractAddress: "0x2222222222222222222222222222222222222222",
+      ...overrides
+    } as const;
+  }
+
   it("resolves tenant ids and builds tenant context", () => {
     const resolver = new DefaultTenantResolver();
 
@@ -163,28 +194,7 @@ describe("tenant, control plane, and provider helpers", () => {
   });
 
   it("resolves default and tenant-specific provider bindings", async () => {
-    const config = {
-      defaultTenantId: "default",
-      provider: "circle",
-      redisUrl: "redis://127.0.0.1:6379",
-      controlPlaneDbPath: ":memory:",
-      hederaNetwork: "testnet",
-      hederaOperatorId: "0.0.1",
-      hederaOperatorKey: "key",
-      hederaTopicId: "0.0.2",
-      hederaMirrorNodeUrl: "https://mirror.test",
-      circleApiKey: "circle-key",
-      circleEnvironment: "sandbox",
-      circleWalletId: "wallet-1",
-      circleChain: "ETH",
-      coinbaseApiKeyId: "coinbase-key-id",
-      coinbaseApiKeySecret: "coinbase-key-secret",
-      coinbaseWalletSecret: "coinbase-wallet-secret",
-      coinbaseBasePath: "https://coinbase.test",
-      coinbaseSourceAddress: "0x1111111111111111111111111111111111111111",
-      coinbaseNetwork: "base-sepolia",
-      coinbaseUsdcContractAddress: "0x2222222222222222222222222222222222222222"
-    } as const;
+    const config = createBaseConfig();
     const resolver = new StoreBackedTenantTreasuryProviderResolver(
       {
         getProviderBinding: vi.fn().mockImplementation(async (tenantId: string) => {
@@ -253,29 +263,7 @@ describe("tenant, control plane, and provider helpers", () => {
           config: {}
         })
       } as never,
-      {
-        defaultTenantId: "default",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        controlPlaneDbPath: ":memory:",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        hederaMirrorNodeUrl: "https://mirror.test",
-        circleApiKey: "circle-key",
-        circleEnvironment: "sandbox",
-        circleWalletId: "wallet-1",
-        circleChain: "ETH",
-        coinbaseApiKeyId: "coinbase-key-id",
-        coinbaseApiKeySecret: "coinbase-key-secret",
-        coinbaseWalletSecret: "coinbase-wallet-secret",
-        coinbaseBasePath: "https://coinbase.test",
-        coinbaseSourceAddress: "0x1111111111111111111111111111111111111111",
-        coinbaseNetwork: "base-sepolia",
-        coinbaseUsdcContractAddress:
-          "0x2222222222222222222222222222222222222222"
-      } as const
+      createBaseConfig()
     );
 
     await expect(resolver.resolve("tenant-a")).rejects.toThrow(
@@ -284,28 +272,7 @@ describe("tenant, control plane, and provider helpers", () => {
   });
 
   it("resolves tenant-specific circle bindings from prefixed env vars", async () => {
-    const config = {
-      defaultTenantId: "default",
-      provider: "circle",
-      redisUrl: "redis://127.0.0.1:6379",
-      controlPlaneDbPath: ":memory:",
-      hederaNetwork: "testnet",
-      hederaOperatorId: "0.0.1",
-      hederaOperatorKey: "key",
-      hederaTopicId: "0.0.2",
-      hederaMirrorNodeUrl: "https://mirror.test",
-      circleApiKey: "circle-key",
-      circleEnvironment: "sandbox",
-      circleWalletId: "wallet-1",
-      circleChain: "ETH",
-      coinbaseApiKeyId: "coinbase-key-id",
-      coinbaseApiKeySecret: "coinbase-key-secret",
-      coinbaseWalletSecret: "coinbase-wallet-secret",
-      coinbaseBasePath: "https://coinbase.test",
-      coinbaseSourceAddress: "0x1111111111111111111111111111111111111111",
-      coinbaseNetwork: "base-sepolia",
-      coinbaseUsdcContractAddress: "0x2222222222222222222222222222222222222222"
-    } as const;
+    const config = createBaseConfig();
     const resolver = new StoreBackedTenantTreasuryProviderResolver(
       {
         getProviderBinding: vi.fn().mockResolvedValue({
@@ -331,28 +298,7 @@ describe("tenant, control plane, and provider helpers", () => {
   });
 
   it("falls back to shared provider defaults when tenant bindings omit fields", async () => {
-    const config = {
-      defaultTenantId: "default",
-      provider: "coinbase",
-      redisUrl: "redis://127.0.0.1:6379",
-      controlPlaneDbPath: ":memory:",
-      hederaNetwork: "testnet",
-      hederaOperatorId: "0.0.1",
-      hederaOperatorKey: "key",
-      hederaTopicId: "0.0.2",
-      hederaMirrorNodeUrl: "https://mirror.test",
-      circleApiKey: "circle-key",
-      circleEnvironment: "sandbox",
-      circleWalletId: "wallet-1",
-      circleChain: "ETH",
-      coinbaseApiKeyId: "coinbase-key-id",
-      coinbaseApiKeySecret: "coinbase-key-secret",
-      coinbaseWalletSecret: "coinbase-wallet-secret",
-      coinbaseBasePath: "https://coinbase.test",
-      coinbaseSourceAddress: "0x1111111111111111111111111111111111111111",
-      coinbaseNetwork: "base-sepolia",
-      coinbaseUsdcContractAddress: "0x2222222222222222222222222222222222222222"
-    } as const;
+    const config = createBaseConfig({ provider: "coinbase" });
     const resolver = new StoreBackedTenantTreasuryProviderResolver(
       {
         getProviderBinding: vi
@@ -415,20 +361,7 @@ describe("tenant, control plane, and provider helpers", () => {
       bindProvider: vi.fn().mockResolvedValue(undefined)
     };
     const cli = createCli(
-      {
-        defaultTenantId: "default",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        controlPlaneDbPath: ":memory:",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        hederaMirrorNodeUrl: "https://mirror.test",
-        circleEnvironment: "sandbox",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      } as const,
+      createBaseConfig(),
       guardrails,
       controlPlane
     );
