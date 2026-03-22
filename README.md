@@ -17,7 +17,7 @@ The runtime is tenant-aware, but single-tenant usage stays simple: if a request 
 - Hashes canonical intent payloads with SHA-256 and submits them to Hedera HCS before provider execution
 - Supports multiple providers behind a normalized capability layer
 - Ships a CLI for status, budget reset, Hedera verification, and direct MCP tool calls over stdio
-- Enforces `100%` lines, branches, and statements coverage plus a `95%` functions floor for the `src/` runtime tree via Vitest
+- Enforces `100%` lines, branches, statements, and functions coverage for the `src/` runtime tree via Vitest
 
 ## Provider Model
 
