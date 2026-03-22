@@ -2,6 +2,8 @@
 
 Sentinel MCP is a TypeScript MCP server for guarded crypto treasury operations. It sits between an autonomous agent and a treasury provider, applies Redis-backed guardrails, notarizes every successful intent hash to Hedera Consensus Service, and exposes a CLI for both human diagnostics and direct MCP JSON-RPC debugging.
 
+The runtime is tenant-aware, but single-tenant usage stays simple: if a request does not specify a tenant, Sentinel resolves it into the default tenant from configuration and keeps the original `.env`-driven setup path intact.
+
 ## What It Does
 
 - Exposes two MCP tools:
@@ -15,7 +17,7 @@ Sentinel MCP is a TypeScript MCP server for guarded crypto treasury operations. 
 - Hashes canonical intent payloads with SHA-256 and submits them to Hedera HCS before provider execution
 - Supports multiple providers behind a normalized capability layer
 - Ships a CLI for status, budget reset, Hedera verification, and direct MCP tool calls over stdio
-- Enforces `100%` coverage for the `src/` runtime tree via Vitest
+- Enforces `100%` lines, branches, and statements coverage plus a `95%` functions floor for the `src/` runtime tree via Vitest
 
 ## Provider Model
 
@@ -54,8 +56,10 @@ Shared configuration:
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
+| `SENTINEL_DEFAULT_TENANT_ID` | No | `default` | Implicit tenant used for local and single-tenant flows. |
 | `SENTINEL_PROVIDER` | No | `circle` | Active provider. Supported values: `circle`, `coinbase`. |
 | `REDIS_URL` | No | `redis://127.0.0.1:6379` | Redis connection string. |
+| `SENTINEL_DB_PATH` | No | `.sentinel/control-plane.sqlite` | SQLite control-plane database path for tenants, policies, and provider bindings. |
 | `HEDERA_NETWORK` | No | `testnet` | Hedera network. |
 | `HEDERA_OPERATOR_ID` | Yes | None | Hedera operator account ID. |
 | `HEDERA_OPERATOR_KEY` | Yes | None | Hedera operator private key. |
@@ -89,7 +93,9 @@ Circle:
 
 ```bash
 export SENTINEL_PROVIDER=circle
+export SENTINEL_DEFAULT_TENANT_ID=default
 export REDIS_URL=redis://127.0.0.1:6379
+export SENTINEL_DB_PATH=.sentinel/control-plane.sqlite
 export HEDERA_NETWORK=testnet
 export HEDERA_OPERATOR_ID=0.0.12345
 export HEDERA_OPERATOR_KEY=302e020100300506032b657004220420...
@@ -104,7 +110,9 @@ Coinbase:
 
 ```bash
 export SENTINEL_PROVIDER=coinbase
+export SENTINEL_DEFAULT_TENANT_ID=default
 export REDIS_URL=redis://127.0.0.1:6379
+export SENTINEL_DB_PATH=.sentinel/control-plane.sqlite
 export HEDERA_NETWORK=testnet
 export HEDERA_OPERATOR_ID=0.0.12345
 export HEDERA_OPERATOR_KEY=302e020100300506032b657004220420...
@@ -143,11 +151,16 @@ CLI:
 
 ```bash
 npm run cli -- status --agent-id agent-a
+npm run cli -- status --tenant-id default --agent-id agent-a
 npm run cli -- reset-budget --agent-id agent-a
 npm run cli -- verify 0.0.67890 42
 npm run cli -- ping
 npm run cli -- tools
 npm run cli -- call guarded_transfer --input '{"agent_id":"agent-a","destination_address":"0x1111111111111111111111111111111111111111","amount":25.5,"idempotency_key":"8fc148c1-bfc9-4d4b-b38c-03d032521861"}'
+npm run cli -- tenant:list
+npm run cli -- tenant:create treasury-eu --name "Treasury EU"
+npm run cli -- tenant:set-policy treasury-eu --input '{"maxPerDay":1500,"allowedProviders":["circle"]}'
+npm run cli -- tenant:bind-provider treasury-eu --provider circle --input '{"circleEnvironment":"sandbox","circleChain":"ETH"}'
 ```
 
 ## MCP Tool Contracts
@@ -158,6 +171,7 @@ Input:
 
 ```json
 {
+  "tenant_id": "default",
   "agent_id": "agent-a",
   "destination_address": "0x1111111111111111111111111111111111111111",
   "amount": 25.5,
@@ -171,6 +185,7 @@ Successful response:
 ```json
 {
   "status": "PENDING",
+  "tenant_id": "default",
   "provider": "circle",
   "provider_status": "pending",
   "provider_reference_id": "886f7d1f-8d14-4624-a6c2-f464d4d7a0a1",
@@ -190,6 +205,7 @@ Input:
 
 ```json
 {
+  "tenant_id": "default",
   "agent_id": "agent-a",
   "transfer_id": "886f7d1f-8d14-4624-a6c2-f464d4d7a0a1",
   "amount": 10,
@@ -203,6 +219,7 @@ Successful response:
 ```json
 {
   "status": "PENDING",
+  "tenant_id": "default",
   "provider": "circle",
   "provider_status": "pending",
   "provider_reference_id": "e6e2e0eb-ec32-4638-a6d7-bd28d36edc14",
@@ -242,31 +259,33 @@ Example:
 ## Guardrail Flow
 
 1. Validate the MCP payload.
-2. Return a cached response immediately when `agent_id` and `idempotency_key` match a prior completed request.
-3. Acquire a Redis idempotency lock with a 24-hour TTL.
-4. Enforce the rolling amount and rate limits with a Redis Lua script.
-5. Build the canonical Hedera payload:
+2. Resolve the tenant context. If `tenant_id` is omitted, Sentinel uses `SENTINEL_DEFAULT_TENANT_ID`.
+3. Return a cached response immediately when `tenant_id`, `agent_id`, and `idempotency_key` match a prior completed request.
+4. Acquire a Redis idempotency lock with a 24-hour TTL.
+5. Enforce the rolling amount and rate limits with a tenant-scoped Redis Lua script and tenant policy.
+6. Build the canonical Hedera payload:
+   - `tenant_id`
    - `agent_id`
    - `tool`
    - `amount`
    - `destination`
    - `idempotency_key`
    - `timestamp`
-6. SHA-256 hash that payload and submit the hash to Hedera HCS.
-7. Execute the active provider action.
-8. Cache the final structured response in Redis.
+7. SHA-256 hash that payload and submit the hash to Hedera HCS.
+8. Execute the active provider action resolved for that tenant.
+9. Cache the final structured response in Redis.
 
-Duplicate requests with the same `agent_id` and `idempotency_key` return the cached response and do not hit Hedera or the provider again.
+Duplicate requests with the same `tenant_id`, `agent_id`, and `idempotency_key` return the cached response and do not hit Hedera or the provider again.
 
 ## Redis State Model
 
-Sentinel stores state under per-agent keys:
+Sentinel stores state under per-tenant and per-agent keys:
 
-- `sentinel:{agent_id}:idem:{idempotency_key}`
-- `sentinel:{agent_id}:idem:resp:{idempotency_key}`
-- `sentinel:{agent_id}:velocity:amount`
-- `sentinel:{agent_id}:velocity:count`
-- `sentinel:{agent_id}:audit:recent`
+- `sentinel:{tenant_id}:{agent_id}:idem:{idempotency_key}`
+- `sentinel:{tenant_id}:{agent_id}:idem:resp:{idempotency_key}`
+- `sentinel:{tenant_id}:{agent_id}:velocity:amount`
+- `sentinel:{tenant_id}:{agent_id}:velocity:count`
+- `sentinel:{tenant_id}:{agent_id}:audit:recent`
 
 ## Hedera Audit Trail
 
@@ -274,6 +293,7 @@ Successful requests submit the SHA-256 hash of a canonical JSON payload shaped l
 
 ```json
 {
+  "tenant_id": "default",
   "agent_id": "agent-a",
   "tool": "guarded_transfer",
   "amount": 25.5,
@@ -287,6 +307,18 @@ Every successful tool response includes:
 
 - `hedera_consensus_timestamp`
 - `hedera_sequence_number`
+
+## Tenant Model
+
+- Sentinel auto-seeds the default tenant into the local SQLite control-plane database.
+- Existing single-tenant `.env` setups continue to work unchanged through `SENTINEL_DEFAULT_TENANT_ID=default`.
+- Tenant policies and provider bindings are managed through the CLI:
+  - `tenant:list`
+  - `tenant:create`
+  - `tenant:show`
+  - `tenant:set-policy`
+  - `tenant:bind-provider`
+- Non-default tenant secrets can be supplied with env prefixes like `SENTINEL_TENANT_TENANT_A_*`.
 
 ## Provider Notes
 
@@ -304,8 +336,20 @@ Coinbase:
 
 - `sentinel status --agent-id <id>`
   - prints `daily_spent`, `daily_remaining`, `transactions_last_minute`, and recent Hedera audit entries
+- `sentinel status --tenant-id <tenant> --agent-id <id>`
+  - prints the same status for a specific tenant/agent pair
 - `sentinel reset-budget --agent-id <id>`
   - deletes the rolling amount and rate windows for the agent
+- `sentinel tenant:list`
+  - lists configured tenants from the control-plane store
+- `sentinel tenant:create <tenantId> [--name <displayName>]`
+  - creates or updates a tenant record
+- `sentinel tenant:show <tenantId>`
+  - shows the tenant policy and provider binding
+- `sentinel tenant:set-policy <tenantId> [--input <json> | --input-file <path>]`
+  - stores a tenant policy override
+- `sentinel tenant:bind-provider <tenantId> --provider <provider> [--input <json> | --input-file <path>]`
+  - stores a tenant provider binding using non-secret config
 - `sentinel verify <topicId> <sequenceNumber>`
   - fetches a Hedera mirror node topic message by topic and sequence number
 - `sentinel ping`
