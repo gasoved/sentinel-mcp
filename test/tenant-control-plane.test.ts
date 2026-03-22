@@ -436,6 +436,7 @@ describe("tenant, control plane, and provider helpers", () => {
 
     await cli.parseAsync(["node", "sentinel", "tenant:list"]);
     await cli.parseAsync(["node", "sentinel", "tenant:create", "tenant-a", "--name", "Tenant A"]);
+    await cli.parseAsync(["node", "sentinel", "tenant:create", "tenant-b"]);
     await cli.parseAsync(["node", "sentinel", "tenant:show", "tenant-a"]);
     await cli.parseAsync([
       "node",
@@ -454,6 +455,15 @@ describe("tenant, control plane, and provider helpers", () => {
       "coinbase",
       "--input",
       "{\"coinbaseNetwork\":\"base\"}"
+    ]);
+    await cli.parseAsync(["node", "sentinel", "tenant:set-policy", "tenant-b"]);
+    await cli.parseAsync([
+      "node",
+      "sentinel",
+      "tenant:bind-provider",
+      "tenant-b",
+      "--provider",
+      "circle"
     ]);
 
     await expect(
@@ -488,81 +498,26 @@ describe("tenant, control plane, and provider helpers", () => {
       tenant_id: "tenant-a",
       display_name: "Tenant A"
     });
+    expect(controlPlane.ensureTenant).toHaveBeenCalledWith({
+      tenant_id: "tenant-b",
+      display_name: "tenant-b"
+    });
     expect(controlPlane.getTenant).toHaveBeenCalledWith("tenant-a");
     expect(controlPlane.setPolicy).toHaveBeenCalledWith("tenant-a", {
       maxPerDay: 333
     });
+    expect(controlPlane.setPolicy).toHaveBeenCalledWith("tenant-b", {});
     expect(controlPlane.bindProvider).toHaveBeenCalledWith("tenant-a", {
       provider: "coinbase",
       config: {
         coinbaseNetwork: "base"
       }
     });
+    expect(controlPlane.bindProvider).toHaveBeenCalledWith("tenant-b", {
+      provider: "circle",
+      config: {}
+    });
 
     rmSync(inputFile, { force: true });
-  });
-
-  it("supports old cli compatibility mode for tenant commands and client fallback", async () => {
-    const cli = createCli(
-      {
-        defaultTenantId: "default",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        controlPlaneDbPath: ":memory:",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        hederaMirrorNodeUrl: "https://mirror.test",
-        circleEnvironment: "sandbox",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      } as const,
-      {
-        getStatus: vi.fn().mockResolvedValue({ ok: true }),
-        resetBudget: vi.fn().mockResolvedValue(undefined)
-      },
-      vi.fn().mockResolvedValue({ ok: true })
-    );
-
-    await cli.parseAsync(["node", "sentinel", "tenant:list"]);
-    await cli.parseAsync(["node", "sentinel", "tenant:create", "tenant-a"]);
-    await cli.parseAsync(["node", "sentinel", "tenant:show", "tenant-a"]);
-    await cli.parseAsync(["node", "sentinel", "tenant:set-policy", "tenant-a"]);
-    await cli.parseAsync([
-      "node",
-      "sentinel",
-      "tenant:bind-provider",
-      "tenant-a",
-      "--provider",
-      "circle"
-    ]);
-
-    const invalidCli = createCli(
-      {
-        defaultTenantId: "default",
-        provider: "circle",
-        redisUrl: "redis://127.0.0.1:6379",
-        controlPlaneDbPath: ":memory:",
-        hederaNetwork: "testnet",
-        hederaOperatorId: "0.0.1",
-        hederaOperatorKey: "key",
-        hederaTopicId: "0.0.2",
-        hederaMirrorNodeUrl: "https://mirror.test",
-        circleEnvironment: "sandbox",
-        circleChain: "ETH",
-        coinbaseNetwork: "base-sepolia"
-      } as const,
-      {
-        getStatus: vi.fn().mockResolvedValue({ ok: true }),
-        resetBudget: vi.fn().mockResolvedValue(undefined)
-      },
-      vi.fn().mockResolvedValue({ ok: true })
-    );
-    invalidCli.exitOverride();
-
-    await expect(
-      invalidCli.parseAsync(["node", "sentinel", "ping"])
-    ).rejects.toThrow();
   });
 });

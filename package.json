@@ -15,7 +15,7 @@
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage --coverage.thresholds.lines=100 --coverage.thresholds.branches=100 --coverage.thresholds.statements=100 --coverage.thresholds.functions=95",
+    "test:coverage": "vitest run --coverage --coverage.thresholds.lines=100 --coverage.thresholds.branches=100 --coverage.thresholds.statements=100 --coverage.thresholds.functions=100",
     "test:watch": "vitest"
   },
   "engines": {

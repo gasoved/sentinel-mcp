@@ -40,13 +40,7 @@ export function parseJsonInput(value: string): Record<string, unknown> {
 }
 
 function parseProviderInput(value: string): "circle" | "coinbase" {
-  try {
-    return parseProviderName(value);
-  } catch (error) {
-    throw new InvalidArgumentError(
-      error instanceof Error ? error.message : "Invalid provider."
-    );
-  }
+  return parseProviderName(value);
 }
 
 function parseJsonFile(path: string): Record<string, unknown> {
@@ -159,51 +153,16 @@ async function withMcpClient<T>(
 export function createCli(
   config: SentinelConfig,
   guardrails: Pick<GuardrailService, "getStatus" | "resetBudget">,
-  controlPlaneOrVerify:
-    | Pick<
-        ControlPlaneStore,
-        "listTenants" | "getTenant" | "ensureTenant" | "setPolicy" | "bindProvider"
-      >
-    | typeof verifyHederaMessage = {
-    listTenants: async () => [],
-    getTenant: async () => null,
-    ensureTenant: async () => undefined,
-    setPolicy: async () => undefined,
-    bindProvider: async () => undefined
-  },
-  verifyMessageOrCreateClient:
-    | typeof verifyHederaMessage
-    | McpClientFactory = verifyHederaMessage,
+  controlPlane: Pick<
+    ControlPlaneStore,
+    "listTenants" | "getTenant" | "ensureTenant" | "setPolicy" | "bindProvider"
+  >,
+  verifyMessage: typeof verifyHederaMessage = verifyHederaMessage,
   createClient: McpClientFactory = createMcpClientSession
 ): Command {
   const program = new Command();
   const defaultTenantId = config.defaultTenantId ?? "default";
-  const controlPlane =
-    typeof controlPlaneOrVerify === "function"
-      ? {
-          /* c8 ignore next */
-          listTenants: async () => [],
-          /* c8 ignore next */
-          getTenant: async () => null,
-          /* c8 ignore next */
-          ensureTenant: async () => undefined,
-          /* c8 ignore next */
-          setPolicy: async () => undefined,
-          /* c8 ignore next */
-          bindProvider: async () => undefined
-        }
-      : controlPlaneOrVerify;
-  const verifyMessage =
-    typeof controlPlaneOrVerify === "function"
-      ? controlPlaneOrVerify
-      : (verifyMessageOrCreateClient as typeof verifyHederaMessage);
-  const compatibilityClientFactory =
-    verifyMessageOrCreateClient as McpClientFactory | undefined;
-  const clientFactory =
-    typeof controlPlaneOrVerify === "function" &&
-    compatibilityClientFactory !== undefined
-      ? compatibilityClientFactory
-      : createClient;
+  const clientFactory = createClient;
 
   program
     .name("sentinel")

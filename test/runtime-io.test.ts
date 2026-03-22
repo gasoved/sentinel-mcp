@@ -25,6 +25,16 @@ describe("server, cli, logger, and runtime helpers", () => {
     console.error = vi.fn();
   });
 
+  function createControlPlaneStub() {
+    return {
+      listTenants: vi.fn().mockResolvedValue([]),
+      getTenant: vi.fn().mockResolvedValue(null),
+      ensureTenant: vi.fn().mockResolvedValue(undefined),
+      setPolicy: vi.fn().mockResolvedValue(undefined),
+      bindProvider: vi.fn().mockResolvedValue(undefined)
+    };
+  }
+
   afterEach(() => {
     console.log = originalLog;
     console.error = originalError;
@@ -133,7 +143,13 @@ describe("server, cli, logger, and runtime helpers", () => {
       circleChain: "ETH",
       coinbaseNetwork: "base-sepolia"
     } as const;
-    const cli = createCli(config, guardrails, verifyMessage, createClient);
+    const cli = createCli(
+      config,
+      guardrails,
+      createControlPlaneStub(),
+      verifyMessage,
+      createClient
+    );
 
     await cli.parseAsync(["node", "sentinel", "status", "--agent-id", "agent-a"]);
     await cli.parseAsync([
@@ -192,6 +208,7 @@ describe("server, cli, logger, and runtime helpers", () => {
         getStatus: vi.fn(),
         resetBudget: vi.fn()
       },
+      createControlPlaneStub(),
       vi.fn(),
       vi.fn()
     );
@@ -230,7 +247,9 @@ describe("server, cli, logger, and runtime helpers", () => {
         "--provider",
         "stripe"
       ])
-    ).rejects.toThrow('process.exit unexpectedly called with "1"');
+    ).rejects.toThrow(
+      'Unsupported provider "stripe". Expected one of: circle, coinbase.'
+    );
 
     rmSync(inputFile, { force: true });
   });
@@ -489,6 +508,7 @@ describe("server, cli, logger, and runtime helpers", () => {
         getStatus: vi.fn(),
         resetBudget: vi.fn()
       },
+      createControlPlaneStub(),
       vi.fn(),
       createClient
     );
@@ -537,6 +557,7 @@ describe("server, cli, logger, and runtime helpers", () => {
         getStatus: vi.fn(),
         resetBudget: vi.fn()
       },
+      createControlPlaneStub(),
       vi.fn(),
       createClient
     );
@@ -575,6 +596,7 @@ describe("server, cli, logger, and runtime helpers", () => {
         getStatus: vi.fn(),
         resetBudget: vi.fn()
       },
+      createControlPlaneStub(),
       vi.fn(),
       createClient
     );
