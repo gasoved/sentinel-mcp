@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { consoleLogger, type Logger } from "./logger.js";
+import { createBudgetChecker, type BudgetRedisClient } from "./budget.js";
 import {
   guardedRefundSchema,
   guardedTransferSchema,
@@ -8,11 +9,33 @@ import {
   handleGuardedTransfer
 } from "./tools.js";
 
-export function createServer(logger: Logger = consoleLogger): McpServer {
+function toToolResponse(result: { [key: string]: unknown }) {
+  const isError = "error" in result;
+
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(result)
+      }
+    ],
+    structuredContent: result,
+    isError
+  };
+}
+
+export function createServer(
+  redisClient: BudgetRedisClient,
+  logger: Logger = consoleLogger
+): McpServer {
   const server = new McpServer({
     name: "sentinel-proxy",
     version: "0.1.0"
   });
+  const dependencies = {
+    logger,
+    checkBudget: createBudgetChecker(redisClient)
+  };
 
   server.registerTool(
     "guarded_transfer",
@@ -22,17 +45,12 @@ export function createServer(logger: Logger = consoleLogger): McpServer {
       inputSchema: guardedTransferSchema.shape
     },
     async (input) => {
-      const result = handleGuardedTransfer(logger, guardedTransferSchema.parse(input));
+      const result = await handleGuardedTransfer(
+        dependencies,
+        guardedTransferSchema.parse(input)
+      );
 
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result)
-          }
-        ],
-        structuredContent: result
-      };
+      return toToolResponse(result);
     }
   );
 
@@ -44,17 +62,12 @@ export function createServer(logger: Logger = consoleLogger): McpServer {
       inputSchema: guardedRefundSchema.shape
     },
     async (input) => {
-      const result = handleGuardedRefund(logger, guardedRefundSchema.parse(input));
+      const result = await handleGuardedRefund(
+        dependencies,
+        guardedRefundSchema.parse(input)
+      );
 
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result)
-          }
-        ],
-        structuredContent: result
-      };
+      return toToolResponse(result);
     }
   );
 

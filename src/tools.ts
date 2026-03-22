@@ -1,11 +1,13 @@
 import { z } from "zod";
 
 import type {
+  GuardedOperationErrorResult,
   GuardedOperationResult,
   GuardedRefundInput,
   GuardedTransferInput
 } from "./types.js";
 import type { Logger } from "./logger.js";
+import type { CheckBudget } from "./budget.js";
 
 export const guardedTransferSchema = z.object({
   requestId: z.string().min(1),
@@ -24,20 +26,35 @@ export const guardedRefundSchema = z.object({
   reason: z.string().min(1).optional()
 });
 
-export function handleGuardedTransfer(
-  logger: Logger,
+export interface ToolDependencies {
+  logger: Logger;
+  checkBudget: CheckBudget;
+}
+
+export async function handleGuardedTransfer(
+  dependencies: ToolDependencies,
   input: GuardedTransferInput
-): GuardedOperationResult {
-  logger.info("guarded_transfer request received", input);
+): Promise<GuardedOperationResult | GuardedOperationErrorResult> {
+  dependencies.logger.info("guarded_transfer request received", input);
+  const budgetError = await dependencies.checkBudget(input.amount);
+
+  if (budgetError !== null) {
+    return budgetError;
+  }
 
   return { status: "PENDING" };
 }
 
-export function handleGuardedRefund(
-  logger: Logger,
+export async function handleGuardedRefund(
+  dependencies: ToolDependencies,
   input: GuardedRefundInput
-): GuardedOperationResult {
-  logger.info("guarded_refund request received", input);
+): Promise<GuardedOperationResult | GuardedOperationErrorResult> {
+  dependencies.logger.info("guarded_refund request received", input);
+  const budgetError = await dependencies.checkBudget(input.amount);
+
+  if (budgetError !== null) {
+    return budgetError;
+  }
 
   return { status: "PENDING" };
 }

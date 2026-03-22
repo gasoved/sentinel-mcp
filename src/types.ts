@@ -1,4 +1,5 @@
 export type GuardedOperationStatus = "PENDING";
+export type GuardedOperationErrorCode = "BUDGET_EXCEEDED";
 
 export interface GuardedTransferInput {
   requestId: string;
@@ -20,4 +21,9 @@ export interface GuardedRefundInput {
 export interface GuardedOperationResult {
   [key: string]: unknown;
   status: GuardedOperationStatus;
+}
+
+export interface GuardedOperationErrorResult {
+  [key: string]: unknown;
+  error: GuardedOperationErrorCode;
 }
