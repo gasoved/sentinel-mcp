@@ -2,7 +2,7 @@
 
 Sentinel MCP is a TypeScript MCP server for guarded crypto treasury operations. It sits between an autonomous agent and a treasury provider, applies Redis-backed guardrails, notarizes every successful intent hash to Hedera Consensus Service, and exposes a CLI for both human diagnostics and direct MCP JSON-RPC debugging.
 
-The runtime is tenant-aware, but single-tenant usage stays simple: if a request does not specify a tenant, Sentinel resolves it into the default tenant from configuration and keeps the original `.env`-driven setup path intact.
+The runtime is tenant-aware, but single-tenant usage stays simple: if a request does not specify a tenant, Sentinel resolves it into the default tenant from configuration and keeps the original `.env`-driven setup path intact. Sentinel supports both `stdio` and Streamable HTTP transports: `stdio` remains available for local subprocess flows, while Streamable HTTP is the recommended remote transport.
 
 ## What It Does
 
@@ -16,6 +16,7 @@ The runtime is tenant-aware, but single-tenant usage stays simple: if a request 
   - `5` transactions per rolling minute
 - Hashes canonical intent payloads with SHA-256 and submits them to Hedera HCS before provider execution
 - Supports multiple providers behind a normalized capability layer
+- Supports both `stdio` and Streamable HTTP transports
 - Ships a CLI for status, budget reset, Hedera verification, and direct MCP tool calls over stdio
 - Enforces `100%` lines, branches, statements, and functions coverage for the `src/` runtime tree via Vitest
 
@@ -57,9 +58,14 @@ Shared configuration:
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `SENTINEL_DEFAULT_TENANT_ID` | No | `default` | Implicit tenant used for local and single-tenant flows. |
+| `SENTINEL_TRANSPORT` | No | `stdio` | Transport mode: `stdio` or `http`. |
 | `SENTINEL_PROVIDER` | No | `circle` | Active provider. Supported values: `circle`, `coinbase`. |
 | `REDIS_URL` | No | `redis://127.0.0.1:6379` | Redis connection string. |
 | `SENTINEL_DB_PATH` | No | `.sentinel/control-plane.sqlite` | SQLite control-plane database path for tenants, policies, and provider bindings. |
+| `SENTINEL_HTTP_HOST` | No | `127.0.0.1` | Host interface for Streamable HTTP mode. |
+| `SENTINEL_HTTP_PORT` | No | `3000` | Port for Streamable HTTP mode. |
+| `SENTINEL_HTTP_AUTH_MODE` | No | `disabled` | HTTP auth mode: `disabled` or `bearer`. |
+| `SENTINEL_HTTP_BEARER_TOKEN` | When `SENTINEL_HTTP_AUTH_MODE=bearer` | None | Bearer token required by the HTTP transport. |
 | `HEDERA_NETWORK` | No | `testnet` | Hedera network. |
 | `HEDERA_OPERATOR_ID` | Yes | None | Hedera operator account ID. |
 | `HEDERA_OPERATOR_KEY` | Yes | None | Hedera operator private key. |
@@ -133,6 +139,12 @@ Development:
 npm run dev
 ```
 
+Development over Streamable HTTP:
+
+```bash
+SENTINEL_TRANSPORT=http npm run dev
+```
+
 Production build:
 
 ```bash
@@ -146,6 +158,11 @@ Tests:
 npm test
 npm run test:coverage
 ```
+
+When `SENTINEL_TRANSPORT=http`, Sentinel exposes:
+
+- MCP endpoint: `http://127.0.0.1:3000/mcp`
+- Health endpoint: `http://127.0.0.1:3000/health`
 
 CLI:
 
@@ -162,6 +179,36 @@ npm run cli -- tenant:create treasury-eu --name "Treasury EU"
 npm run cli -- tenant:set-policy treasury-eu --input '{"maxPerDay":1500,"allowedProviders":["circle"],"approvalThreshold":250}'
 npm run cli -- tenant:bind-provider treasury-eu --provider circle --input '{"circleEnvironment":"sandbox","circleChain":"ETH"}'
 ```
+
+## Docker Compose
+
+Local containerized workflow:
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+Recommended `.env` values for the Compose stack:
+
+```bash
+SENTINEL_TRANSPORT=http
+SENTINEL_HTTP_HOST=0.0.0.0
+SENTINEL_HTTP_PORT=3000
+REDIS_URL=redis://redis:6379
+```
+
+The containerized app is then available at:
+
+- `http://127.0.0.1:3000/mcp`
+- `http://127.0.0.1:3000/health`
+
+Notes:
+
+- Compose is intended for local/dev and small internal deployments.
+- The Compose app service uses Streamable HTTP.
+- Native local `stdio` usage remains available outside Compose.
+- Redis runs as a sidecar service and the SQLite control-plane database is persisted under `./.sentinel/`.
 
 ## MCP Tool Contracts
 
@@ -274,23 +321,6 @@ For each guarded request, Sentinel applies this order:
 8. Cache the final response under the idempotency key.
 
 `POLICY_VIOLATION` and `APPROVAL_REQUIRED` are side-effect free outcomes: Sentinel does not touch Redis counters, publish to Hedera, or call the provider when those policy checks fail.
-
-1. Validate the MCP payload.
-2. Resolve the tenant context. If `tenant_id` is omitted, Sentinel uses `SENTINEL_DEFAULT_TENANT_ID`.
-3. Return a cached response immediately when `tenant_id`, `agent_id`, and `idempotency_key` match a prior completed request.
-4. Acquire a Redis idempotency lock with a 24-hour TTL.
-5. Enforce the rolling amount and rate limits with a tenant-scoped Redis Lua script and tenant policy.
-6. Build the canonical Hedera payload:
-   - `tenant_id`
-   - `agent_id`
-   - `tool`
-   - `amount`
-   - `destination`
-   - `idempotency_key`
-   - `timestamp`
-7. SHA-256 hash that payload and submit the hash to Hedera HCS.
-8. Execute the active provider action resolved for that tenant.
-9. Cache the final structured response in Redis.
 
 Duplicate requests with the same `tenant_id`, `agent_id`, and `idempotency_key` return the cached response and do not hit Hedera or the provider again.
 

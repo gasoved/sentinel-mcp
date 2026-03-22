@@ -8,6 +8,7 @@ test/**/*.d.ts
 .env
 .env.*
 !.env.example
+.sentinel/
 .DS_Store
 .idea/
 .vscode/

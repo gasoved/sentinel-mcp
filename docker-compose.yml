@@ -1,0 +1,47 @@
+services:
+  app:
+    build:
+      context: .
+    image: sentinel-mcp:local
+    depends_on:
+      - redis
+    environment:
+      SENTINEL_TRANSPORT: http
+      SENTINEL_HTTP_HOST: 0.0.0.0
+      SENTINEL_HTTP_PORT: 3000
+      REDIS_URL: redis://redis:6379
+      SENTINEL_DB_PATH: /app/.sentinel/control-plane.sqlite
+      SENTINEL_PROVIDER: ${SENTINEL_PROVIDER:-circle}
+      SENTINEL_DEFAULT_TENANT_ID: ${SENTINEL_DEFAULT_TENANT_ID:-default}
+      HEDERA_NETWORK: ${HEDERA_NETWORK:-testnet}
+      HEDERA_OPERATOR_ID: ${HEDERA_OPERATOR_ID:-}
+      HEDERA_OPERATOR_KEY: ${HEDERA_OPERATOR_KEY:-}
+      HEDERA_TOPIC_ID: ${HEDERA_TOPIC_ID:-}
+      HEDERA_MIRROR_NODE_URL: ${HEDERA_MIRROR_NODE_URL:-}
+      CIRCLE_API_KEY: ${CIRCLE_API_KEY:-}
+      CIRCLE_ENVIRONMENT: ${CIRCLE_ENVIRONMENT:-sandbox}
+      CIRCLE_WALLET_ID: ${CIRCLE_WALLET_ID:-}
+      CIRCLE_CHAIN: ${CIRCLE_CHAIN:-ETH}
+      COINBASE_API_KEY_ID: ${COINBASE_API_KEY_ID:-}
+      COINBASE_API_KEY_SECRET: ${COINBASE_API_KEY_SECRET:-}
+      COINBASE_WALLET_SECRET: ${COINBASE_WALLET_SECRET:-}
+      COINBASE_BASE_PATH: ${COINBASE_BASE_PATH:-}
+      COINBASE_SOURCE_ADDRESS: ${COINBASE_SOURCE_ADDRESS:-}
+      COINBASE_NETWORK: ${COINBASE_NETWORK:-base-sepolia}
+      COINBASE_USDC_CONTRACT_ADDRESS: ${COINBASE_USDC_CONTRACT_ADDRESS:-}
+      SENTINEL_HTTP_AUTH_MODE: ${SENTINEL_HTTP_AUTH_MODE:-disabled}
+      SENTINEL_HTTP_BEARER_TOKEN: ${SENTINEL_HTTP_BEARER_TOKEN:-}
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./.sentinel:/app/.sentinel
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+volumes:
+  redis-data:
