@@ -159,7 +159,7 @@ npm run cli -- tools
 npm run cli -- call guarded_transfer --input '{"agent_id":"agent-a","destination_address":"0x1111111111111111111111111111111111111111","amount":25.5,"idempotency_key":"8fc148c1-bfc9-4d4b-b38c-03d032521861"}'
 npm run cli -- tenant:list
 npm run cli -- tenant:create treasury-eu --name "Treasury EU"
-npm run cli -- tenant:set-policy treasury-eu --input '{"maxPerDay":1500,"allowedProviders":["circle"]}'
+npm run cli -- tenant:set-policy treasury-eu --input '{"maxPerDay":1500,"allowedProviders":["circle"],"approvalThreshold":250}'
 npm run cli -- tenant:bind-provider treasury-eu --provider circle --input '{"circleEnvironment":"sandbox","circleChain":"ETH"}'
 ```
 
@@ -239,6 +239,8 @@ Sentinel can return:
 - `IDEMPOTENCY_CONFLICT`
 - `BUDGET_EXCEEDED`
 - `RATE_LIMITED`
+- `POLICY_VIOLATION`
+- `APPROVAL_REQUIRED`
 - `INVALID_REQUEST`
 - `INVALID_DESTINATION`
 - `PROVIDER_ERROR`
@@ -257,6 +259,21 @@ Example:
 ```
 
 ## Guardrail Flow
+
+For each guarded request, Sentinel applies this order:
+
+1. Validate the MCP input schema.
+2. Resolve the tenant and active provider binding.
+3. Enforce tenant policy:
+   - reject with `POLICY_VIOLATION` if the resolved provider is not in `allowedProviders`
+   - reject with `APPROVAL_REQUIRED` if `amount` exceeds `approvalThreshold`
+4. Enforce provider capability support for the requested tool.
+5. Acquire the Redis idempotency lock and evaluate velocity/budget guardrails.
+6. Publish the canonical intent hash to Hedera HCS.
+7. Execute the provider operation.
+8. Cache the final response under the idempotency key.
+
+`POLICY_VIOLATION` and `APPROVAL_REQUIRED` are side-effect free outcomes: Sentinel does not touch Redis counters, publish to Hedera, or call the provider when those policy checks fail.
 
 1. Validate the MCP payload.
 2. Resolve the tenant context. If `tenant_id` is omitted, Sentinel uses `SENTINEL_DEFAULT_TENANT_ID`.
