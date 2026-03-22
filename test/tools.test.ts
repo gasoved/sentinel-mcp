@@ -352,6 +352,66 @@ describe("guarded tool handlers", () => {
     expect(treasuryProvider.createRefund).not.toHaveBeenCalled();
   });
 
+  it("returns APPROVAL_REQUIRED when a transfer exceeds the tenant approval threshold", async () => {
+    const policyResolver = new StaticTenantPolicyResolver(
+      undefined,
+      new Map([["default", { approvalThreshold: 20 }]])
+    );
+    const { dependencies, treasuryProvider } = createToolDependencies(
+      1_700_000_000_000,
+      policyResolver
+    );
+    const beginRequestSpy = vi.spyOn(dependencies.guardrails, "beginRequest");
+
+    const result = await handleGuardedTransfer(dependencies, {
+      agent_id: "agent-a",
+      destination_address: "0x1111111111111111111111111111111111111111",
+      amount: 25,
+      idempotency_key: "a1b6ea11-31ef-4e07-bf98-09f4316c034d"
+    });
+
+    expect(result).toEqual({
+      error: "APPROVAL_REQUIRED",
+      message:
+        'Transaction amount exceeds the approval threshold for tenant "default".',
+      idempotency_key: "a1b6ea11-31ef-4e07-bf98-09f4316c034d",
+      retryable: false
+    });
+    expect(beginRequestSpy).not.toHaveBeenCalled();
+    expect(dependencies.publishToolEvent).not.toHaveBeenCalled();
+    expect(treasuryProvider.createTransfer).not.toHaveBeenCalled();
+  });
+
+  it("returns APPROVAL_REQUIRED when a refund exceeds the tenant approval threshold", async () => {
+    const policyResolver = new StaticTenantPolicyResolver(
+      undefined,
+      new Map([["default", { approvalThreshold: 20 }]])
+    );
+    const { dependencies, treasuryProvider } = createToolDependencies(
+      1_700_000_000_000,
+      policyResolver
+    );
+    const beginRequestSpy = vi.spyOn(dependencies.guardrails, "beginRequest");
+
+    const result = await handleGuardedRefund(dependencies, {
+      agent_id: "agent-a",
+      transfer_id: "payment_1",
+      amount: 25,
+      idempotency_key: "4adac3c8-46c3-433d-bf85-a4fe1fcb89e6"
+    });
+
+    expect(result).toEqual({
+      error: "APPROVAL_REQUIRED",
+      message:
+        'Transaction amount exceeds the approval threshold for tenant "default".',
+      idempotency_key: "4adac3c8-46c3-433d-bf85-a4fe1fcb89e6",
+      retryable: false
+    });
+    expect(beginRequestSpy).not.toHaveBeenCalled();
+    expect(dependencies.publishToolEvent).not.toHaveBeenCalled();
+    expect(treasuryProvider.createRefund).not.toHaveBeenCalled();
+  });
+
   it("returns unsupported capability when provider does not support transfers", async () => {
     const { dependencies, treasuryProvider } = createToolDependencies();
     Object.assign(treasuryProvider, {

@@ -13,6 +13,7 @@ export type GuardedOperationErrorCode =
   | "BUDGET_EXCEEDED"
   | "RATE_LIMITED"
   | "POLICY_VIOLATION"
+  | "APPROVAL_REQUIRED"
   | "INVALID_REQUEST"
   | "INVALID_DESTINATION"
   | "PROVIDER_ERROR"

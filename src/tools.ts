@@ -118,6 +118,18 @@ function policyViolationResponse(
   };
 }
 
+function approvalRequiredResponse(
+  idempotencyKey: string,
+  message: string
+): GuardedOperationErrorResult {
+  return {
+    error: "APPROVAL_REQUIRED",
+    message,
+    idempotency_key: idempotencyKey,
+    retryable: false
+  };
+}
+
 function getIdempotencyKey(input: unknown): string | undefined {
   if (typeof input === "object" && input !== null && "idempotency_key" in input) {
     return String((input as Record<string, unknown>).idempotency_key);
@@ -297,6 +309,13 @@ export async function handleGuardedTransfer(
     );
   }
 
+  if (policy.approvalThreshold !== null && input.amount > policy.approvalThreshold) {
+    return approvalRequiredResponse(
+      input.idempotency_key,
+      `Transaction amount exceeds the approval threshold for tenant "${tenantId}".`
+    );
+  }
+
   return executeOperation(
     dependencies,
     "guarded_transfer",
@@ -325,6 +344,13 @@ export async function handleGuardedRefund(
     return unsupportedCapabilityResponse(
       input.idempotency_key,
       `Provider "${treasuryProvider.name}" does not support guarded refunds.`
+    );
+  }
+
+  if (policy.approvalThreshold !== null && input.amount > policy.approvalThreshold) {
+    return approvalRequiredResponse(
+      input.idempotency_key,
+      `Transaction amount exceeds the approval threshold for tenant "${tenantId}".`
     );
   }
 
