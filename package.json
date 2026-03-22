@@ -6,8 +6,12 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "bin": {
+    "sentinel": "dist/cli.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "cli": "tsx src/cli.ts",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "test": "vitest run",
@@ -17,9 +21,11 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@circle-fin/circle-sdk": "^2.9.0",
     "@hashgraph/sdk": "^2.68.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
-    "redis": "^4.7.0",
+    "commander": "^14.0.3",
+    "ioredis": "^5.10.1",
     "zod": "^3.24.2"
   },
   "devDependencies": {

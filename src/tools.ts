@@ -1,74 +1,226 @@
-import { z } from "zod";
+import { ZodError, z } from "zod";
 
+import type { GuardrailService } from "./budget.js";
+import type { CircleProvider } from "./circle.js";
+import type { PublishToolEvent } from "./hedera.js";
+import { toAuditRecord } from "./hedera.js";
+import type { Logger } from "./logger.js";
 import type {
   GuardedOperationErrorResult,
+  GuardedOperationResponse,
   GuardedOperationResult,
   GuardedRefundInput,
-  GuardedTransferInput
+  GuardedTransferInput,
+  ToolName
 } from "./types.js";
-import type { Logger } from "./logger.js";
-import type { CheckBudget } from "./budget.js";
-import type { PublishToolEvent } from "./hedera.js";
+
+const destinationAddressPattern = /^0x[a-fA-F0-9]{40}$/;
 
 export const guardedTransferSchema = z.object({
-  requestId: z.string().min(1),
-  amount: z.number().positive(),
-  currency: z.string().min(3).max(3),
-  sourceAccountId: z.string().min(1),
-  destinationAccountId: z.string().min(1),
-  memo: z.string().min(1).optional()
+  agent_id: z.string().min(1),
+  destination_address: z.string().regex(destinationAddressPattern),
+  amount: z.number().min(0.01),
+  idempotency_key: z.string().uuid(),
+  memo: z.string().max(100).optional()
 });
 
 export const guardedRefundSchema = z.object({
-  requestId: z.string().min(1),
-  transferId: z.string().min(1),
-  amount: z.number().positive(),
-  currency: z.string().min(3).max(3),
-  reason: z.string().min(1).optional()
+  agent_id: z.string().min(1),
+  transfer_id: z.string().min(1),
+  amount: z.number().min(0.01),
+  idempotency_key: z.string().uuid(),
+  reason: z.string().max(100).optional()
 });
 
 export interface ToolDependencies {
   logger: Logger;
-  checkBudget: CheckBudget;
+  guardrails: GuardrailService;
   publishToolEvent: PublishToolEvent;
+  circleProvider: CircleProvider;
+  now: () => Date;
+}
+
+function invalidDestinationResponse(
+  idempotencyKey: string | undefined,
+  message: string
+): GuardedOperationErrorResult {
+  return {
+    error: "INVALID_DESTINATION",
+    message,
+    idempotency_key: idempotencyKey,
+    retryable: false
+  };
+}
+
+function providerErrorResponse(
+  idempotencyKey: string,
+  message: string
+): GuardedOperationErrorResult {
+  return {
+    error: "PROVIDER_ERROR",
+    message,
+    idempotency_key: idempotencyKey,
+    retryable: false
+  };
+}
+
+function auditErrorResponse(
+  idempotencyKey: string,
+  message: string
+): GuardedOperationErrorResult {
+  return {
+    error: "AUDIT_FAILURE",
+    message,
+    idempotency_key: idempotencyKey,
+    retryable: false
+  };
+}
+
+async function executeOperation(
+  dependencies: ToolDependencies,
+  toolName: ToolName,
+  input: GuardedTransferInput | GuardedRefundInput,
+  executeProvider: () => Promise<{
+    provider_reference_id: string;
+    provider_status: string;
+    status: GuardedOperationResult["status"];
+  }>,
+  auditDestination: string
+): Promise<GuardedOperationResponse> {
+  dependencies.logger.info(`${toolName} request received`, input);
+
+  const beginResult = await dependencies.guardrails.beginRequest(
+    input.agent_id,
+    input.idempotency_key,
+    input.amount
+  );
+
+  if (beginResult.kind === "cached" || beginResult.kind === "rejected") {
+    return beginResult.response;
+  }
+
+  const auditPayload = {
+    agent_id: input.agent_id,
+    tool: toolName,
+    amount: input.amount,
+    destination: auditDestination,
+    idempotency_key: input.idempotency_key,
+    timestamp: dependencies.now().toISOString()
+  } as const;
+
+  try {
+    const hederaReceipt = await dependencies.publishToolEvent(auditPayload);
+
+    await dependencies.guardrails.recordAudit(
+      input.agent_id,
+      toAuditRecord(auditPayload, hederaReceipt)
+    );
+
+    let providerResult: {
+      provider_reference_id: string;
+      provider_status: string;
+      status: GuardedOperationResult["status"];
+    };
+
+    try {
+      providerResult = await executeProvider();
+    } catch (error) {
+      const response = providerErrorResponse(
+        input.idempotency_key,
+        error instanceof Error
+          ? error.message
+          : "Provider execution failed."
+      );
+
+      await dependencies.guardrails.completeRequest(
+        input.agent_id,
+        input.idempotency_key,
+        response
+      );
+
+      return response;
+    }
+
+    const response: GuardedOperationResult = {
+      status: providerResult.status,
+      provider_status: providerResult.provider_status,
+      provider_reference_id: providerResult.provider_reference_id,
+      idempotency_key: input.idempotency_key,
+      hedera_consensus_timestamp: hederaReceipt.hedera_consensus_timestamp,
+      hedera_sequence_number: hederaReceipt.hedera_sequence_number
+    };
+
+    await dependencies.guardrails.completeRequest(
+      input.agent_id,
+      input.idempotency_key,
+      response
+    );
+
+    return response;
+  } catch (error) {
+    const response = auditErrorResponse(
+      input.idempotency_key,
+      error instanceof Error ? error.message : "Audit execution failed."
+    );
+
+    await dependencies.guardrails.completeRequest(
+      input.agent_id,
+      input.idempotency_key,
+      response
+    );
+
+    return response;
+  }
+}
+
+export function parseGuardedTransferInput(
+  input: unknown
+): GuardedTransferInput | GuardedOperationErrorResult {
+  try {
+    return guardedTransferSchema.parse(input) as GuardedTransferInput;
+  } catch (error) {
+    if (
+      error instanceof ZodError &&
+      error.issues.some((issue) => issue.path.includes("destination_address"))
+    ) {
+      return invalidDestinationResponse(
+        typeof input === "object" && input !== null && "idempotency_key" in input
+          ? String((input as Record<string, unknown>).idempotency_key)
+          : undefined,
+        "destination_address must be a valid EVM address."
+      );
+    }
+
+    throw error;
+  }
+}
+
+export function parseGuardedRefundInput(input: unknown): GuardedRefundInput {
+  return guardedRefundSchema.parse(input) as GuardedRefundInput;
 }
 
 export async function handleGuardedTransfer(
   dependencies: ToolDependencies,
   input: GuardedTransferInput
-): Promise<GuardedOperationResult | GuardedOperationErrorResult> {
-  dependencies.logger.info("guarded_transfer request received", input);
-  const budgetError = await dependencies.checkBudget(input.amount);
-
-  if (budgetError !== null) {
-    return budgetError;
-  }
-
-  const hederaSequenceNumber = await dependencies.publishToolEvent({
-    toolName: "guarded_transfer",
-    amount: input.amount,
-    requestId: input.requestId
-  });
-
-  return { status: "PENDING", hederaSequenceNumber };
+): Promise<GuardedOperationResponse> {
+  return executeOperation(
+    dependencies,
+    "guarded_transfer",
+    input,
+    async () => dependencies.circleProvider.createTransfer(input),
+    input.destination_address
+  );
 }
 
 export async function handleGuardedRefund(
   dependencies: ToolDependencies,
   input: GuardedRefundInput
-): Promise<GuardedOperationResult | GuardedOperationErrorResult> {
-  dependencies.logger.info("guarded_refund request received", input);
-  const budgetError = await dependencies.checkBudget(input.amount);
-
-  if (budgetError !== null) {
-    return budgetError;
-  }
-
-  const hederaSequenceNumber = await dependencies.publishToolEvent({
-    toolName: "guarded_refund",
-    amount: input.amount,
-    requestId: input.requestId
-  });
-
-  return { status: "PENDING", hederaSequenceNumber };
+): Promise<GuardedOperationResponse> {
+  return executeOperation(
+    dependencies,
+    "guarded_refund",
+    input,
+    async () => dependencies.circleProvider.createRefund(input),
+    input.transfer_id
+  );
 }

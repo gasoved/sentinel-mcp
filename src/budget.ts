@@ -1,44 +1,310 @@
-import type { GuardedOperationErrorResult } from "./types.js";
+import type {
+  GuardedOperationErrorResult,
+  GuardedOperationResponse,
+  GuardrailStatus,
+  HederaAuditRecord
+} from "./types.js";
 
-const DAILY_BUDGET_KEY = "agent:budget:daily";
-const DAILY_BUDGET_LIMIT = 100;
+const IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
+const DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MINUTE_WINDOW_MS = 60 * 1000;
+const MAX_PER_TRANSACTION = 500;
+const MAX_PER_DAY = 2000;
+const MAX_TRANSACTIONS_PER_MINUTE = 5;
+const RECENT_AUDITS_LIMIT = 10;
 
-const CHECK_BUDGET_SCRIPT = `
-local current = tonumber(redis.call("GET", KEYS[1]) or "0")
-local increment = tonumber(ARGV[1])
-local limit = tonumber(ARGV[2])
+const ENFORCE_GUARDRAILS_SCRIPT = `
+local amountKey = KEYS[1]
+local countKey = KEYS[2]
 
-if current + increment > limit then
-  return 0
+local amount = tonumber(ARGV[1])
+local now = tonumber(ARGV[2])
+local perTxLimit = tonumber(ARGV[3])
+local dailyLimit = tonumber(ARGV[4])
+local minuteLimit = tonumber(ARGV[5])
+local dailyWindowMs = tonumber(ARGV[6])
+local minuteWindowMs = tonumber(ARGV[7])
+local amountMember = ARGV[8]
+local countMember = ARGV[9]
+
+if amount > perTxLimit then
+  return cjson.encode({
+    status = "BUDGET_EXCEEDED",
+    message = "Transaction amount exceeds the per-transaction limit."
+  })
 end
 
-redis.call("INCRBYFLOAT", KEYS[1], increment)
-return 1
+redis.call("ZREMRANGEBYSCORE", amountKey, "-inf", now - dailyWindowMs)
+redis.call("ZREMRANGEBYSCORE", countKey, "-inf", now - minuteWindowMs)
+
+local amountEntries = redis.call("ZRANGEBYSCORE", amountKey, now - dailyWindowMs, "+inf")
+local dailySpent = 0
+
+for _, entry in ipairs(amountEntries) do
+  local separator = string.find(entry, "|")
+  if separator ~= nil then
+    dailySpent = dailySpent + tonumber(string.sub(entry, separator + 1))
+  end
+end
+
+if dailySpent + amount > dailyLimit then
+  return cjson.encode({
+    status = "BUDGET_EXCEEDED",
+    message = "Daily velocity limit exceeded."
+  })
+end
+
+local transactionCount = redis.call("ZCOUNT", countKey, now - minuteWindowMs, "+inf")
+
+if transactionCount >= minuteLimit then
+  return cjson.encode({
+    status = "RATE_LIMITED",
+    message = "Per-minute transaction rate limit exceeded."
+  })
+end
+
+redis.call("ZADD", amountKey, now, amountMember)
+redis.call("ZADD", countKey, now, countMember)
+redis.call("EXPIRE", amountKey, math.ceil(dailyWindowMs / 1000) + 60)
+redis.call("EXPIRE", countKey, math.ceil(minuteWindowMs / 1000) + 60)
+
+return cjson.encode({
+  status = "OK",
+  daily_spent = dailySpent + amount,
+  transactions_last_minute = transactionCount + 1
+})
 `;
 
-export interface BudgetRedisClient {
-  eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
+export interface RedisClient {
+  get(key: string): Promise<string | null>;
+  set(
+    key: string,
+    value: string,
+    mode: "EX",
+    durationSeconds: number,
+    condition?: "NX"
+  ): Promise<"OK" | null>;
+  del(...keys: string[]): Promise<number>;
+  eval(
+    script: string,
+    keyCount: number,
+    ...args: Array<string | number>
+  ): Promise<unknown>;
+  lpush(key: string, value: string): Promise<number>;
+  ltrim(key: string, start: number, stop: number): Promise<unknown>;
+  lrange(key: string, start: number, stop: number): Promise<string[]>;
+  zrangebyscore(key: string, min: number | string, max: number | string): Promise<string[]>;
+  zcount(key: string, min: number | string, max: number | string): Promise<number>;
 }
 
-export type CheckBudget = (amount: number) => Promise<GuardedOperationErrorResult | null>;
+interface GuardrailScriptResult {
+  status: "OK" | "BUDGET_EXCEEDED" | "RATE_LIMITED";
+  message?: string;
+  daily_spent?: number;
+  transactions_last_minute?: number;
+}
 
-export function createBudgetChecker(redisClient: BudgetRedisClient): CheckBudget {
-  return async (amount: number) => {
-    const result = await redisClient.eval(CHECK_BUDGET_SCRIPT, {
-      keys: [DAILY_BUDGET_KEY],
-      arguments: [amount.toString(), DAILY_BUDGET_LIMIT.toString()]
-    });
+export type BeginRequestResult =
+  | { kind: "accepted" }
+  | { kind: "cached"; response: GuardedOperationResponse }
+  | { kind: "rejected"; response: GuardedOperationErrorResult };
 
-    if (result === 1 || result === "1") {
-      return null;
+export interface GuardrailService {
+  beginRequest(agentId: string, idempotencyKey: string, amount: number): Promise<BeginRequestResult>;
+  completeRequest(
+    agentId: string,
+    idempotencyKey: string,
+    response: GuardedOperationResponse
+  ): Promise<void>;
+  abandonRequest(agentId: string, idempotencyKey: string): Promise<void>;
+  recordAudit(agentId: string, record: HederaAuditRecord): Promise<void>;
+  getStatus(agentId: string): Promise<GuardrailStatus>;
+  resetBudget(agentId: string): Promise<void>;
+}
+
+function getLockKey(agentId: string, idempotencyKey: string): string {
+  return `sentinel:${agentId}:idem:${idempotencyKey}`;
+}
+
+function getResponseKey(agentId: string, idempotencyKey: string): string {
+  return `sentinel:${agentId}:idem:resp:${idempotencyKey}`;
+}
+
+function getAmountKey(agentId: string): string {
+  return `sentinel:${agentId}:velocity:amount`;
+}
+
+function getCountKey(agentId: string): string {
+  return `sentinel:${agentId}:velocity:count`;
+}
+
+function getAuditKey(agentId: string): string {
+  return `sentinel:${agentId}:audit:recent`;
+}
+
+function parseCachedResponse(value: string): GuardedOperationResponse {
+  return JSON.parse(value) as GuardedOperationResponse;
+}
+
+function parseGuardrailResult(value: string): GuardrailScriptResult {
+  return JSON.parse(value) as GuardrailScriptResult;
+}
+
+function sumDailyAmounts(entries: string[]): number {
+  return entries.reduce((total, entry) => {
+    const separator = entry.indexOf("|");
+
+    if (separator === -1) {
+      return total;
     }
 
-    return { error: "BUDGET_EXCEEDED" };
+    return total + Number(entry.slice(separator + 1));
+  }, 0);
+}
+
+export function createGuardrailService(
+  redisClient: RedisClient,
+  nowProvider: () => number = () => Date.now()
+): GuardrailService {
+  return {
+    async beginRequest(agentId, idempotencyKey, amount) {
+      const responseKey = getResponseKey(agentId, idempotencyKey);
+      const cached = await redisClient.get(responseKey);
+
+      if (cached !== null) {
+        return { kind: "cached", response: parseCachedResponse(cached) };
+      }
+
+      const lockKey = getLockKey(agentId, idempotencyKey);
+      const lockResult = await redisClient.set(
+        lockKey,
+        JSON.stringify({ status: "IN_PROGRESS" }),
+        "EX",
+        IDEMPOTENCY_TTL_SECONDS,
+        "NX"
+      );
+
+      if (lockResult === null) {
+        const existing = await redisClient.get(responseKey);
+
+        if (existing !== null) {
+          return { kind: "cached", response: parseCachedResponse(existing) };
+        }
+
+        return {
+          kind: "rejected",
+          response: {
+            error: "IDEMPOTENCY_CONFLICT",
+            message: "A request with this idempotency key is already in progress.",
+            idempotency_key: idempotencyKey,
+            retryable: true
+          }
+        };
+      }
+
+      const now = nowProvider();
+      const guardrailResult = parseGuardrailResult(
+        String(
+          await redisClient.eval(
+          ENFORCE_GUARDRAILS_SCRIPT,
+          2,
+          getAmountKey(agentId),
+          getCountKey(agentId),
+          amount.toString(),
+          now.toString(),
+          MAX_PER_TRANSACTION.toString(),
+          MAX_PER_DAY.toString(),
+          MAX_TRANSACTIONS_PER_MINUTE.toString(),
+          DAILY_WINDOW_MS.toString(),
+          MINUTE_WINDOW_MS.toString(),
+          `${idempotencyKey}|${amount.toFixed(2)}`,
+          `${idempotencyKey}|${now}`
+        )
+        )
+      );
+
+      if (guardrailResult.status === "OK") {
+        return { kind: "accepted" };
+      }
+
+      const response: GuardedOperationErrorResult = {
+        error:
+          guardrailResult.status === "RATE_LIMITED"
+            ? "RATE_LIMITED"
+            : "BUDGET_EXCEEDED",
+        message:
+          guardrailResult.message ??
+          "The request violates Sentinel velocity guardrails.",
+        idempotency_key: idempotencyKey,
+        retryable: false
+      };
+
+      await this.completeRequest(agentId, idempotencyKey, response);
+
+      return { kind: "rejected", response };
+    },
+
+    async completeRequest(agentId, idempotencyKey, response) {
+      await redisClient.set(
+        getResponseKey(agentId, idempotencyKey),
+        JSON.stringify(response),
+        "EX",
+        IDEMPOTENCY_TTL_SECONDS
+      );
+    },
+
+    async abandonRequest(agentId, idempotencyKey) {
+      await redisClient.del(getLockKey(agentId, idempotencyKey));
+    },
+
+    async recordAudit(agentId, record) {
+      const auditKey = getAuditKey(agentId);
+
+      await redisClient.lpush(auditKey, JSON.stringify(record));
+      await redisClient.ltrim(auditKey, 0, RECENT_AUDITS_LIMIT - 1);
+    },
+
+    async getStatus(agentId) {
+      const now = nowProvider();
+      const dailyEntries = await redisClient.zrangebyscore(
+        getAmountKey(agentId),
+        now - DAILY_WINDOW_MS,
+        "+inf"
+      );
+      const recentAuditEntries = await redisClient.lrange(
+        getAuditKey(agentId),
+        0,
+        RECENT_AUDITS_LIMIT - 1
+      );
+      const transactionsLastMinute = await redisClient.zcount(
+        getCountKey(agentId),
+        now - MINUTE_WINDOW_MS,
+        "+inf"
+      );
+      const dailySpent = sumDailyAmounts(dailyEntries);
+
+      return {
+        agent_id: agentId,
+        daily_spent: Number(dailySpent.toFixed(2)),
+        daily_remaining: Number(Math.max(0, MAX_PER_DAY - dailySpent).toFixed(2)),
+        transactions_last_minute: transactionsLastMinute,
+        recent_audits: recentAuditEntries.map((entry) => JSON.parse(entry) as HederaAuditRecord)
+      };
+    },
+
+    async resetBudget(agentId) {
+      await redisClient.del(getAmountKey(agentId), getCountKey(agentId));
+    }
   };
 }
 
 export {
-  CHECK_BUDGET_SCRIPT,
-  DAILY_BUDGET_KEY,
-  DAILY_BUDGET_LIMIT
+  DAILY_WINDOW_MS,
+  ENFORCE_GUARDRAILS_SCRIPT,
+  IDEMPOTENCY_TTL_SECONDS,
+  MAX_PER_DAY,
+  MAX_PER_TRANSACTION,
+  MAX_TRANSACTIONS_PER_MINUTE,
+  MINUTE_WINDOW_MS,
+  RECENT_AUDITS_LIMIT
 };

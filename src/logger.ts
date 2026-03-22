@@ -1,5 +1,6 @@
 export interface Logger {
   info(message: string, payload?: unknown): void;
+  error(message: string, payload?: unknown): void;
 }
 
 export const consoleLogger: Logger = {
@@ -10,5 +11,13 @@ export const consoleLogger: Logger = {
     }
 
     console.log(message, payload);
+  },
+  error(message, payload) {
+    if (payload === undefined) {
+      console.error(message);
+      return;
+    }
+
+    console.error(message, payload);
   }
 };

@@ -3,21 +3,33 @@ import { createHash } from "node:crypto";
 import {
   Client,
   PrivateKey,
+  Timestamp,
   TopicId,
   TopicMessageSubmitTransaction
 } from "@hashgraph/sdk";
 
+import type { HederaAuditRecord, ToolName } from "./types.js";
+
 export interface HederaEventPayload {
-  toolName: "guarded_transfer" | "guarded_refund";
+  agent_id: string;
+  tool: ToolName;
   amount: number;
-  requestId: string;
+  destination: string;
+  idempotency_key: string;
+  timestamp: string;
+}
+
+export interface HederaPublishResult {
+  intent_hash: string;
+  hedera_consensus_timestamp: string;
+  hedera_sequence_number: string;
 }
 
 export interface HederaSubmitter {
-  submitMessage(message: string): Promise<string>;
+  submitIntent(payload: HederaEventPayload): Promise<HederaPublishResult>;
 }
 
-export type PublishToolEvent = (payload: HederaEventPayload) => Promise<string>;
+export type PublishToolEvent = (payload: HederaEventPayload) => Promise<HederaPublishResult>;
 
 export function hashToolEvent(payload: HederaEventPayload): string {
   return createHash("sha256")
@@ -25,12 +37,16 @@ export function hashToolEvent(payload: HederaEventPayload): string {
     .digest("hex");
 }
 
-export function createHederaPublisher(submitter: HederaSubmitter): PublishToolEvent {
-  return async (payload) => {
-    const messageHash = hashToolEvent(payload);
+function formatConsensusTimestamp(timestamp: Timestamp | null): string {
+  if (timestamp === null) {
+    throw new Error("Hedera record did not include a consensus timestamp.");
+  }
 
-    return submitter.submitMessage(messageHash);
-  };
+  return timestamp.toDate().toISOString();
+}
+
+export function createHederaPublisher(submitter: HederaSubmitter): PublishToolEvent {
+  return async (payload) => submitter.submitIntent(payload);
 }
 
 export class HederaTopicSubmitter implements HederaSubmitter {
@@ -39,43 +55,83 @@ export class HederaTopicSubmitter implements HederaSubmitter {
     private readonly topicId: TopicId
   ) {}
 
-  async submitMessage(message: string): Promise<string> {
+  async submitIntent(payload: HederaEventPayload): Promise<HederaPublishResult> {
+    const intent_hash = hashToolEvent(payload);
     const transaction = new TopicMessageSubmitTransaction()
       .setTopicId(this.topicId)
-      .setMessage(message);
+      .setMessage(intent_hash);
     const response = await transaction.execute(this.client);
-    const receipt = await response.getReceipt(this.client);
+    const [record, receipt] = await Promise.all([
+      response.getRecord(this.client),
+      response.getReceipt(this.client)
+    ]);
 
     if (receipt.topicSequenceNumber === null) {
       throw new Error("Hedera receipt did not include a topic sequence number.");
     }
 
-    return receipt.topicSequenceNumber.toString();
+    return {
+      intent_hash,
+      hedera_consensus_timestamp: formatConsensusTimestamp(record.consensusTimestamp),
+      hedera_sequence_number: receipt.topicSequenceNumber.toString()
+    };
   }
 }
 
-export function createHederaClientFromEnv(env: NodeJS.ProcessEnv = process.env): {
-  client: Client;
-  topicId: TopicId;
-} {
-  const network = env.HEDERA_NETWORK ?? "testnet";
-  const operatorId = env.HEDERA_OPERATOR_ID;
-  const operatorKey = env.HEDERA_OPERATOR_KEY;
-  const topicId = env.HEDERA_TOPIC_ID;
-
-  if (operatorId === undefined || operatorKey === undefined || topicId === undefined) {
-    throw new Error(
-      "Missing Hedera configuration. Set HEDERA_OPERATOR_ID, HEDERA_OPERATOR_KEY, and HEDERA_TOPIC_ID."
-    );
-  }
-
+export function createHederaClientFromEnv(config: {
+  hederaNetwork: "testnet" | "mainnet";
+  hederaOperatorId: string;
+  hederaOperatorKey: string;
+  hederaTopicId: string;
+}): { client: Client; topicId: TopicId } {
   const client =
-    network === "mainnet" ? Client.forMainnet() : Client.forTestnet();
+    config.hederaNetwork === "mainnet" ? Client.forMainnet() : Client.forTestnet();
 
-  client.setOperator(operatorId, PrivateKey.fromString(operatorKey));
+  client.setOperator(
+    config.hederaOperatorId,
+    PrivateKey.fromString(config.hederaOperatorKey)
+  );
 
   return {
     client,
-    topicId: TopicId.fromString(topicId)
+    topicId: TopicId.fromString(config.hederaTopicId)
+  };
+}
+
+export interface HederaMirrorTopicMessage {
+  sequence_number?: string;
+  consensus_timestamp?: string;
+  message?: string;
+}
+
+export async function verifyHederaMessage(
+  mirrorNodeUrl: string,
+  topicId: string,
+  sequenceNumber: string
+): Promise<HederaMirrorTopicMessage> {
+  const response = await fetch(
+    `${mirrorNodeUrl}/api/v1/topics/${topicId}/messages/${sequenceNumber}`
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      `Failed to verify Hedera message ${topicId}/${sequenceNumber}: ${response.status}`
+    );
+  }
+
+  return (await response.json()) as HederaMirrorTopicMessage;
+}
+
+export function toAuditRecord(
+  payload: HederaEventPayload,
+  result: HederaPublishResult
+): HederaAuditRecord {
+  return {
+    tool: payload.tool,
+    agent_id: payload.agent_id,
+    idempotency_key: payload.idempotency_key,
+    intent_hash: result.intent_hash,
+    hedera_consensus_timestamp: result.hedera_consensus_timestamp,
+    hedera_sequence_number: result.hedera_sequence_number
   };
 }
