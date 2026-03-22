@@ -1,6 +1,8 @@
 import { vi } from "vitest";
 
 import { createGuardrailService, type RedisClient } from "../src/budget.js";
+import { StaticTenantPolicyResolver } from "../src/policy.js";
+import { DefaultTenantResolver } from "../src/tenant.js";
 import type { ToolDependencies } from "../src/tools.js";
 
 export class MemoryRedis implements RedisClient {
@@ -164,39 +166,55 @@ export class MemoryRedis implements RedisClient {
 
 export function createToolDependencies(nowMs = 1_700_000_000_000): {
   redis: MemoryRedis;
+  treasuryProvider: {
+    name: "circle";
+    capabilities: Set<string>;
+    supports: ReturnType<typeof vi.fn>;
+    createTransfer: ReturnType<typeof vi.fn>;
+    createRefund: ReturnType<typeof vi.fn>;
+  };
   dependencies: ToolDependencies;
 } {
   const redis = new MemoryRedis();
   redis.setNow(nowMs);
+  const treasuryProvider = {
+    name: "circle" as const,
+    capabilities: new Set(["stablecoin_transfer", "stablecoin_refund"]),
+    supports: vi.fn((capability: string) =>
+      ["stablecoin_transfer", "stablecoin_refund"].includes(capability)
+    ),
+    createTransfer: vi.fn().mockResolvedValue({
+      provider_reference_id: "transfer_1",
+      provider_status: "pending",
+      status: "PENDING",
+      provider_metadata: { chain: "ETH" }
+    }),
+    createRefund: vi.fn().mockResolvedValue({
+      provider_reference_id: "refund_1",
+      provider_status: "pending",
+      status: "PENDING",
+      provider_metadata: { payment_id: "payment_1" }
+    })
+  };
 
   return {
     redis,
+    treasuryProvider,
     dependencies: {
       logger: { info: vi.fn(), error: vi.fn() },
-      guardrails: createGuardrailService(redis, () => nowMs),
+      guardrails: createGuardrailService(
+        redis,
+        new StaticTenantPolicyResolver(),
+        () => nowMs
+      ),
       publishToolEvent: vi.fn().mockResolvedValue({
         intent_hash: "abc123",
         hedera_consensus_timestamp: "2026-03-22T08:00:00.000Z",
         hedera_sequence_number: "44"
       }),
-      treasuryProvider: {
-        name: "circle",
-        capabilities: new Set(["stablecoin_transfer", "stablecoin_refund"]),
-        supports: vi.fn((capability: string) =>
-          ["stablecoin_transfer", "stablecoin_refund"].includes(capability)
-        ),
-        createTransfer: vi.fn().mockResolvedValue({
-          provider_reference_id: "transfer_1",
-          provider_status: "pending",
-          status: "PENDING",
-          provider_metadata: { chain: "ETH" }
-        }),
-        createRefund: vi.fn().mockResolvedValue({
-          provider_reference_id: "refund_1",
-          provider_status: "pending",
-          status: "PENDING",
-          provider_metadata: { payment_id: "payment_1" }
-        })
+      tenantResolver: new DefaultTenantResolver(),
+      treasuryProviders: {
+        resolve: vi.fn().mockResolvedValue(treasuryProvider)
       },
       now: () => new Date(nowMs)
     }

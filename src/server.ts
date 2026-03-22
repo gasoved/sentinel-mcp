@@ -3,7 +3,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { GuardrailService } from "./budget.js";
 import type { PublishToolEvent } from "./hedera.js";
 import { consoleLogger, type Logger } from "./logger.js";
-import type { TreasuryProvider } from "./provider.js";
+import type { TenantTreasuryProviderResolver } from "./providers.js";
+import type { TenantResolver } from "./tenant.js";
 import {
   guardedRefundSchema,
   guardedTransferSchema,
@@ -32,7 +33,8 @@ function toToolResponse(result: { [key: string]: unknown }) {
 export function createServer(
   guardrails: GuardrailService,
   publishToolEvent: PublishToolEvent,
-  treasuryProvider: TreasuryProvider,
+  tenantResolver: TenantResolver,
+  treasuryProviders: TenantTreasuryProviderResolver,
   logger: Logger = consoleLogger
 ): McpServer {
   const server = new McpServer({
@@ -43,7 +45,8 @@ export function createServer(
     logger,
     guardrails,
     publishToolEvent,
-    treasuryProvider,
+    tenantResolver,
+    treasuryProviders,
     now: () => new Date()
   };
 

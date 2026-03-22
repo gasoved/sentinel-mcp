@@ -13,8 +13,10 @@ type CoinbaseNetwork =
   | "arbitrum";
 
 export interface SentinelConfig {
+  defaultTenantId: string;
   provider: ProviderName;
   redisUrl: string;
+  controlPlaneDbPath: string;
   hederaNetwork: "testnet" | "mainnet";
   hederaOperatorId: string;
   hederaOperatorKey: string;
@@ -99,8 +101,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig
   const provider = parseProvider(env.SENTINEL_PROVIDER);
 
   const config: SentinelConfig = {
+    defaultTenantId: env.SENTINEL_DEFAULT_TENANT_ID ?? "default",
     provider,
     redisUrl: env.REDIS_URL ?? "redis://127.0.0.1:6379",
+    controlPlaneDbPath: env.SENTINEL_DB_PATH ?? ".sentinel/control-plane.sqlite",
     hederaNetwork,
     hederaOperatorId: requireEnv("HEDERA_OPERATOR_ID", env),
     hederaOperatorKey: requireEnv("HEDERA_OPERATOR_KEY", env),

@@ -5,29 +5,55 @@ import { Redis } from "ioredis";
 
 import { createGuardrailService } from "./budget.js";
 import { loadConfig } from "./config.js";
+import { SqliteControlPlaneStore } from "./control-plane.js";
 import {
   createHederaClientFromEnv,
   createHederaPublisher,
   HederaTopicSubmitter
 } from "./hedera.js";
-import { createTreasuryProvider } from "./providers.js";
+import { StoreBackedTenantPolicyResolver } from "./policy.js";
+import {
+  getDefaultProviderBinding,
+  StoreBackedTenantTreasuryProviderResolver
+} from "./providers.js";
 import { createServer } from "./server.js";
+import { DefaultTenantResolver } from "./tenant.js";
 
-export function createRuntime(config = loadConfig()) {
+export async function createRuntime(config = loadConfig()) {
   const redisClient = new Redis(config.redisUrl);
-  const guardrails = createGuardrailService(redisClient);
-  const treasuryProvider = createTreasuryProvider(config);
+  const controlPlane = new SqliteControlPlaneStore(config.controlPlaneDbPath);
+  await controlPlane.initialize();
+  await controlPlane.ensureTenant({
+    tenant_id: config.defaultTenantId,
+    display_name: "Default Tenant"
+  });
+  await controlPlane.bindProvider(
+    config.defaultTenantId,
+    getDefaultProviderBinding(config)
+  );
+  const policyResolver = new StoreBackedTenantPolicyResolver(controlPlane);
+  const guardrails = createGuardrailService(redisClient, policyResolver);
+  const tenantResolver = new DefaultTenantResolver(config.defaultTenantId);
+  const treasuryProviders = new StoreBackedTenantTreasuryProviderResolver(
+    controlPlane,
+    config
+  );
   const { client: hederaClient, topicId } = createHederaClientFromEnv(config);
   const hederaSubmitter = new HederaTopicSubmitter(hederaClient, topicId);
   const publishToolEvent = createHederaPublisher(hederaSubmitter);
-  const server = createServer(guardrails, publishToolEvent, treasuryProvider);
+  const server = createServer(
+    guardrails,
+    publishToolEvent,
+    tenantResolver,
+    treasuryProviders
+  );
 
-  return { config, redisClient, hederaClient, server };
+  return { config, controlPlane, redisClient, hederaClient, server };
 }
 
 export async function main(): Promise<void> {
   const config = loadConfig();
-  const { server } = createRuntime(config);
+  const { server } = await createRuntime(config);
   const transport = new StdioServerTransport();
 
   await server.connect(transport);

@@ -12,7 +12,11 @@ import { Redis } from "ioredis";
 import type { GuardrailService } from "./budget.js";
 import { createGuardrailService } from "./budget.js";
 import { loadConfig, type SentinelConfig } from "./config.js";
+import type { ControlPlaneStore } from "./control-plane.js";
+import { SqliteControlPlaneStore } from "./control-plane.js";
 import { verifyHederaMessage } from "./hedera.js";
+import { StoreBackedTenantPolicyResolver } from "./policy.js";
+import { getDefaultProviderBinding } from "./providers.js";
 
 export interface McpClientSession {
   ping(): Promise<unknown>;
@@ -145,10 +149,51 @@ async function withMcpClient<T>(
 export function createCli(
   config: SentinelConfig,
   guardrails: Pick<GuardrailService, "getStatus" | "resetBudget">,
-  verifyMessage: typeof verifyHederaMessage = verifyHederaMessage,
+  controlPlaneOrVerify:
+    | Pick<
+        ControlPlaneStore,
+        "listTenants" | "getTenant" | "ensureTenant" | "setPolicy" | "bindProvider"
+      >
+    | typeof verifyHederaMessage = {
+    listTenants: async () => [],
+    getTenant: async () => null,
+    ensureTenant: async () => undefined,
+    setPolicy: async () => undefined,
+    bindProvider: async () => undefined
+  },
+  verifyMessageOrCreateClient:
+    | typeof verifyHederaMessage
+    | McpClientFactory = verifyHederaMessage,
   createClient: McpClientFactory = createMcpClientSession
 ): Command {
   const program = new Command();
+  const defaultTenantId = config.defaultTenantId ?? "default";
+  const controlPlane =
+    typeof controlPlaneOrVerify === "function"
+      ? {
+          /* c8 ignore next */
+          listTenants: async () => [],
+          /* c8 ignore next */
+          getTenant: async () => null,
+          /* c8 ignore next */
+          ensureTenant: async () => undefined,
+          /* c8 ignore next */
+          setPolicy: async () => undefined,
+          /* c8 ignore next */
+          bindProvider: async () => undefined
+        }
+      : controlPlaneOrVerify;
+  const verifyMessage =
+    typeof controlPlaneOrVerify === "function"
+      ? controlPlaneOrVerify
+      : (verifyMessageOrCreateClient as typeof verifyHederaMessage);
+  const compatibilityClientFactory =
+    verifyMessageOrCreateClient as McpClientFactory | undefined;
+  const clientFactory =
+    typeof controlPlaneOrVerify === "function" &&
+    compatibilityClientFactory !== undefined
+      ? compatibilityClientFactory
+      : createClient;
 
   program
     .name("sentinel")
@@ -168,8 +213,9 @@ export function createCli(
   program
     .command("status")
     .requiredOption("--agent-id <agentId>", "Agent identifier")
-    .action(async ({ agentId }: { agentId: string }) => {
-      const status = await guardrails.getStatus(agentId);
+    .option("--tenant-id <tenantId>", "Tenant identifier", defaultTenantId)
+    .action(async ({ agentId, tenantId }: { agentId: string; tenantId: string }) => {
+      const status = await guardrails.getStatus(tenantId, agentId);
 
       console.log(JSON.stringify(status, null, 2));
     });
@@ -177,9 +223,10 @@ export function createCli(
   program
     .command("reset-budget")
     .requiredOption("--agent-id <agentId>", "Agent identifier")
-    .action(async ({ agentId }: { agentId: string }) => {
-      await guardrails.resetBudget(agentId);
-      console.log(`Budget window cleared for ${agentId}`);
+    .option("--tenant-id <tenantId>", "Tenant identifier", defaultTenantId)
+    .action(async ({ agentId, tenantId }: { agentId: string; tenantId: string }) => {
+      await guardrails.resetBudget(tenantId, agentId);
+      console.log(`Budget window cleared for ${tenantId}/${agentId}`);
     });
 
   program
@@ -197,10 +244,101 @@ export function createCli(
     });
 
   program
+    .command("tenant:list")
+    .description("List configured tenants")
+    .action(async () => {
+      console.log(JSON.stringify(await controlPlane.listTenants(), null, 2));
+    });
+
+  program
+    .command("tenant:create")
+    .argument("<tenantId>", "Tenant identifier")
+    .option("--name <displayName>", "Tenant display name")
+    .description("Create or update a tenant record")
+    .action(async (tenantId: string, options: { name?: string }) => {
+      await controlPlane.ensureTenant({
+        tenant_id: tenantId,
+        display_name: options.name ?? tenantId
+      });
+      console.log(`Tenant ready: ${tenantId}`);
+    });
+
+  program
+    .command("tenant:show")
+    .argument("<tenantId>", "Tenant identifier")
+    .description("Show tenant policy and provider binding")
+    .action(async (tenantId: string) => {
+      console.log(JSON.stringify(await controlPlane.getTenant(tenantId), null, 2));
+    });
+
+  program
+    .command("tenant:set-policy")
+    .argument("<tenantId>", "Tenant identifier")
+    .option("--input <json>", "Inline JSON object with the tenant policy", parseJsonInput)
+    .option("--input-file <path>", "Path to a JSON file with the tenant policy", parseJsonFile)
+    .description("Set a tenant policy override")
+    .action(
+      async (
+        tenantId: string,
+        options: {
+          input?: Record<string, unknown>;
+          inputFile?: Record<string, unknown>;
+        }
+      ) => {
+        if (options.input !== undefined && options.inputFile !== undefined) {
+          throw new InvalidArgumentError(
+            "Use either --input or --input-file, not both."
+          );
+        }
+
+        await controlPlane.setPolicy(tenantId, options.input ?? options.inputFile ?? {});
+        console.log(`Tenant policy updated: ${tenantId}`);
+      }
+    );
+
+  program
+    .command("tenant:bind-provider")
+    .argument("<tenantId>", "Tenant identifier")
+    .requiredOption("--provider <provider>", "Provider name")
+    .option(
+      "--input <json>",
+      "Inline JSON object with non-secret provider config",
+      parseJsonInput
+    )
+    .option(
+      "--input-file <path>",
+      "Path to a JSON file with non-secret provider config",
+      parseJsonFile
+    )
+    .description("Bind a provider to a tenant")
+    .action(
+      async (
+        tenantId: string,
+        options: {
+          provider: string;
+          input?: Record<string, unknown>;
+          inputFile?: Record<string, unknown>;
+        }
+      ) => {
+        if (options.input !== undefined && options.inputFile !== undefined) {
+          throw new InvalidArgumentError(
+            "Use either --input or --input-file, not both."
+          );
+        }
+
+        await controlPlane.bindProvider(tenantId, {
+          provider: options.provider as "circle" | "coinbase",
+          config: options.input ?? options.inputFile ?? {}
+        });
+        console.log(`Tenant provider updated: ${tenantId}`);
+      }
+    );
+
+  program
     .command("ping")
     .description("Open an MCP stdio session and execute the JSON-RPC ping handshake")
     .action(async (_, command) => {
-      const result = await withMcpClient(command.optsWithGlobals(), createClient, (client) =>
+      const result = await withMcpClient(command.optsWithGlobals(), clientFactory, (client) =>
         client.ping()
       );
 
@@ -211,7 +349,7 @@ export function createCli(
     .command("tools")
     .description("List tools exposed by the MCP server over JSON-RPC")
     .action(async (_, command) => {
-      const result = await withMcpClient(command.optsWithGlobals(), createClient, (client) =>
+      const result = await withMcpClient(command.optsWithGlobals(), clientFactory, (client) =>
         client.listTools()
       );
 
@@ -245,7 +383,7 @@ export function createCli(
         const argumentsPayload = options.input ?? options.inputFile ?? {};
         const result = await withMcpClient(
           command.optsWithGlobals(),
-          createClient,
+          clientFactory,
           (client) =>
             client.callTool({
               name: toolName,
@@ -263,8 +401,19 @@ export function createCli(
 export async function main(): Promise<void> {
   const config = loadConfig();
   const redisClient = new Redis(config.redisUrl);
-  const guardrails = createGuardrailService(redisClient);
-  const program = createCli(config, guardrails);
+  const controlPlane = new SqliteControlPlaneStore(config.controlPlaneDbPath);
+  await controlPlane.initialize();
+  await controlPlane.ensureTenant({
+    tenant_id: config.defaultTenantId,
+    display_name: "Default Tenant"
+  });
+  await controlPlane.bindProvider(
+    config.defaultTenantId,
+    getDefaultProviderBinding(config)
+  );
+  const policyResolver = new StoreBackedTenantPolicyResolver(controlPlane);
+  const guardrails = createGuardrailService(redisClient, policyResolver);
+  const program = createCli(config, guardrails, controlPlane);
 
   try {
     await program.parseAsync(process.argv);

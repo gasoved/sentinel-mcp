@@ -4,7 +4,8 @@ import type { GuardrailService } from "./budget.js";
 import type { PublishToolEvent } from "./hedera.js";
 import { toAuditRecord } from "./hedera.js";
 import type { Logger } from "./logger.js";
-import type { TreasuryProvider } from "./provider.js";
+import type { TenantTreasuryProviderResolver } from "./providers.js";
+import { type TenantResolver, toTenantContext } from "./tenant.js";
 import type {
   GuardedOperationErrorResult,
   GuardedOperationResponse,
@@ -17,6 +18,7 @@ import type {
 const destinationAddressPattern = /^0x[a-fA-F0-9]{40}$/;
 
 export const guardedTransferSchema = z.object({
+  tenant_id: z.string().min(1).optional(),
   agent_id: z.string().min(1),
   destination_address: z.string().regex(destinationAddressPattern),
   amount: z.number().min(0.01),
@@ -25,6 +27,7 @@ export const guardedTransferSchema = z.object({
 });
 
 export const guardedRefundSchema = z.object({
+  tenant_id: z.string().min(1).optional(),
   agent_id: z.string().min(1),
   transfer_id: z.string().min(1),
   amount: z.number().min(0.01),
@@ -36,7 +39,8 @@ export interface ToolDependencies {
   logger: Logger;
   guardrails: GuardrailService;
   publishToolEvent: PublishToolEvent;
-  treasuryProvider: TreasuryProvider;
+  tenantResolver: TenantResolver;
+  treasuryProviders: TenantTreasuryProviderResolver;
   now: () => Date;
 }
 
@@ -121,8 +125,13 @@ async function executeOperation(
   auditDestination: string
 ): Promise<GuardedOperationResponse> {
   dependencies.logger.info(`${toolName} request received`, input);
+  const tenantContext = toTenantContext(input, dependencies.tenantResolver);
+  const treasuryProvider = await dependencies.treasuryProviders.resolve(
+    tenantContext.tenant_id
+  );
 
   const beginResult = await dependencies.guardrails.beginRequest(
+    tenantContext.tenant_id,
     input.agent_id,
     input.idempotency_key,
     input.amount
@@ -133,6 +142,7 @@ async function executeOperation(
   }
 
   const auditPayload = {
+    tenant_id: tenantContext.tenant_id,
     agent_id: input.agent_id,
     tool: toolName,
     amount: input.amount,
@@ -145,6 +155,7 @@ async function executeOperation(
     const hederaReceipt = await dependencies.publishToolEvent(auditPayload);
 
     await dependencies.guardrails.recordAudit(
+      tenantContext.tenant_id,
       input.agent_id,
       toAuditRecord(auditPayload, hederaReceipt)
     );
@@ -160,6 +171,7 @@ async function executeOperation(
       );
 
       await dependencies.guardrails.completeRequest(
+        tenantContext.tenant_id,
         input.agent_id,
         input.idempotency_key,
         response
@@ -170,7 +182,8 @@ async function executeOperation(
 
     const response: GuardedOperationResult = {
       status: providerResult.status,
-      provider: dependencies.treasuryProvider.name,
+      tenant_id: tenantContext.tenant_id,
+      provider: treasuryProvider.name,
       provider_status: providerResult.provider_status,
       provider_reference_id: providerResult.provider_reference_id,
       idempotency_key: input.idempotency_key,
@@ -180,6 +193,7 @@ async function executeOperation(
     };
 
     await dependencies.guardrails.completeRequest(
+      tenantContext.tenant_id,
       input.agent_id,
       input.idempotency_key,
       response
@@ -193,6 +207,7 @@ async function executeOperation(
     );
 
     await dependencies.guardrails.completeRequest(
+      tenantContext.tenant_id,
       input.agent_id,
       input.idempotency_key,
       response
@@ -250,10 +265,13 @@ export async function handleGuardedTransfer(
   dependencies: ToolDependencies,
   input: GuardedTransferInput
 ): Promise<GuardedOperationResponse> {
-  if (!dependencies.treasuryProvider.supports("stablecoin_transfer")) {
+  const tenantId = dependencies.tenantResolver.resolveTenantId(input);
+  const treasuryProvider = await dependencies.treasuryProviders.resolve(tenantId);
+
+  if (!treasuryProvider.supports("stablecoin_transfer")) {
     return unsupportedCapabilityResponse(
       input.idempotency_key,
-      `Provider "${dependencies.treasuryProvider.name}" does not support guarded transfers.`
+      `Provider "${treasuryProvider.name}" does not support guarded transfers.`
     );
   }
 
@@ -261,7 +279,7 @@ export async function handleGuardedTransfer(
     dependencies,
     "guarded_transfer",
     input,
-    async () => dependencies.treasuryProvider.createTransfer(input),
+    async () => treasuryProvider.createTransfer(input),
     input.destination_address
   );
 }
@@ -270,10 +288,13 @@ export async function handleGuardedRefund(
   dependencies: ToolDependencies,
   input: GuardedRefundInput
 ): Promise<GuardedOperationResponse> {
-  if (!dependencies.treasuryProvider.supports("stablecoin_refund")) {
+  const tenantId = dependencies.tenantResolver.resolveTenantId(input);
+  const treasuryProvider = await dependencies.treasuryProviders.resolve(tenantId);
+
+  if (!treasuryProvider.supports("stablecoin_refund")) {
     return unsupportedCapabilityResponse(
       input.idempotency_key,
-      `Provider "${dependencies.treasuryProvider.name}" does not support guarded refunds.`
+      `Provider "${treasuryProvider.name}" does not support guarded refunds.`
     );
   }
 
@@ -281,7 +302,7 @@ export async function handleGuardedRefund(
     dependencies,
     "guarded_refund",
     input,
-    async () => dependencies.treasuryProvider.createRefund(input),
+    async () => treasuryProvider.createRefund(input),
     input.transfer_id
   );
 }

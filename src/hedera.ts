@@ -11,6 +11,7 @@ import {
 import type { HederaAuditRecord, ToolName } from "./types.js";
 
 export interface HederaEventPayload {
+  tenant_id: string;
   agent_id: string;
   tool: ToolName;
   amount: number;
@@ -128,6 +129,7 @@ export function toAuditRecord(
 ): HederaAuditRecord {
   return {
     tool: payload.tool,
+    tenant_id: payload.tenant_id,
     agent_id: payload.agent_id,
     idempotency_key: payload.idempotency_key,
     intent_hash: result.intent_hash,

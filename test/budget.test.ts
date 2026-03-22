@@ -9,14 +9,22 @@ import {
   MINUTE_WINDOW_MS,
   RECENT_AUDITS_LIMIT
 } from "../src/budget.js";
+import { StaticTenantPolicyResolver } from "../src/policy.js";
 import { MemoryRedis } from "./support.js";
 
 describe("guardrail service", () => {
+  const tenantId = "default";
+
   it("accepts requests, caches responses, and returns status data", async () => {
     const redis = new MemoryRedis();
     redis.setNow(1_700_000_000_000);
-    const service = createGuardrailService(redis, () => 1_700_000_000_000);
+    const service = createGuardrailService(
+      redis,
+      new StaticTenantPolicyResolver(),
+      () => 1_700_000_000_000
+    );
     const accepted = await service.beginRequest(
+      tenantId,
       "agent-a",
       "8fc148c1-bfc9-4d4b-b38c-03d032521861",
       25
@@ -24,17 +32,24 @@ describe("guardrail service", () => {
 
     expect(accepted).toEqual({ kind: "accepted" });
 
-    await service.completeRequest("agent-a", "8fc148c1-bfc9-4d4b-b38c-03d032521861", {
-      status: "PENDING",
-      provider: "circle",
-      provider_status: "pending",
-      provider_reference_id: "transfer_1",
-      idempotency_key: "8fc148c1-bfc9-4d4b-b38c-03d032521861",
-      hedera_consensus_timestamp: "2026-03-22T08:00:00.000Z",
-      hedera_sequence_number: "44"
-    });
+    await service.completeRequest(
+      tenantId,
+      "agent-a",
+      "8fc148c1-bfc9-4d4b-b38c-03d032521861",
+      {
+        status: "PENDING",
+        tenant_id: tenantId,
+        provider: "circle",
+        provider_status: "pending",
+        provider_reference_id: "transfer_1",
+        idempotency_key: "8fc148c1-bfc9-4d4b-b38c-03d032521861",
+        hedera_consensus_timestamp: "2026-03-22T08:00:00.000Z",
+        hedera_sequence_number: "44"
+      }
+    );
 
-    await service.recordAudit("agent-a", {
+    await service.recordAudit(tenantId, "agent-a", {
+      tenant_id: tenantId,
       agent_id: "agent-a",
       tool: "guarded_transfer",
       idempotency_key: "8fc148c1-bfc9-4d4b-b38c-03d032521861",
@@ -44,16 +59,18 @@ describe("guardrail service", () => {
     });
 
     const duplicate = await service.beginRequest(
+      tenantId,
       "agent-a",
       "8fc148c1-bfc9-4d4b-b38c-03d032521861",
       25
     );
-    const status = await service.getStatus("agent-a");
+    const status = await service.getStatus(tenantId, "agent-a");
 
     expect(duplicate).toEqual({
       kind: "cached",
       response: {
         status: "PENDING",
+        tenant_id: tenantId,
         provider: "circle",
         provider_status: "pending",
         provider_reference_id: "transfer_1",
@@ -63,12 +80,14 @@ describe("guardrail service", () => {
       }
     });
     expect(status).toEqual({
+      tenant_id: tenantId,
       agent_id: "agent-a",
       daily_spent: 25,
       daily_remaining: MAX_PER_DAY - 25,
       transactions_last_minute: 1,
       recent_audits: [
         {
+          tenant_id: tenantId,
           agent_id: "agent-a",
           tool: "guarded_transfer",
           idempotency_key: "8fc148c1-bfc9-4d4b-b38c-03d032521861",
@@ -83,10 +102,14 @@ describe("guardrail service", () => {
   it("rejects in-flight duplicates before a response is cached", async () => {
     const redis = new MemoryRedis();
     redis.setNow(1_700_000_000_000);
-    const service = createGuardrailService(redis, () => 1_700_000_000_000);
+    const service = createGuardrailService(
+      redis,
+      new StaticTenantPolicyResolver(),
+      () => 1_700_000_000_000
+    );
 
-    await service.beginRequest("agent-a", "key-1", 25);
-    const duplicate = await service.beginRequest("agent-a", "key-1", 25);
+    await service.beginRequest(tenantId, "agent-a", "key-1", 25);
+    const duplicate = await service.beginRequest(tenantId, "agent-a", "key-1", 25);
 
     expect(duplicate).toEqual({
       kind: "rejected",
@@ -102,9 +125,18 @@ describe("guardrail service", () => {
   it("enforces the per-transaction limit", async () => {
     const redis = new MemoryRedis();
     redis.setNow(1_700_000_000_000);
-    const service = createGuardrailService(redis, () => 1_700_000_000_000);
+    const service = createGuardrailService(
+      redis,
+      new StaticTenantPolicyResolver(),
+      () => 1_700_000_000_000
+    );
 
-    const result = await service.beginRequest("agent-a", "key-2", MAX_PER_TRANSACTION + 1);
+    const result = await service.beginRequest(
+      tenantId,
+      "agent-a",
+      "key-2",
+      MAX_PER_TRANSACTION + 1
+    );
 
     expect(result).toEqual({
       kind: "rejected",
@@ -121,15 +153,20 @@ describe("guardrail service", () => {
     const now = 1_700_000_000_000;
     const redis = new MemoryRedis();
     redis.setNow(now);
-    const service = createGuardrailService(redis, () => now);
+    const service = createGuardrailService(
+      redis,
+      new StaticTenantPolicyResolver(),
+      () => now
+    );
 
-    await service.beginRequest("agent-a", "key-3", 10);
-    await service.abandonRequest("agent-a", "key-3");
-    const restarted = await service.beginRequest("agent-a", "key-3", 10);
-    await service.resetBudget("agent-a");
+    await service.beginRequest(tenantId, "agent-a", "key-3", 10);
+    await service.abandonRequest(tenantId, "agent-a", "key-3");
+    const restarted = await service.beginRequest(tenantId, "agent-a", "key-3", 10);
+    await service.resetBudget(tenantId, "agent-a");
 
     expect(restarted).toEqual({ kind: "accepted" });
-    expect(await service.getStatus("agent-a")).toEqual({
+    expect(await service.getStatus(tenantId, "agent-a")).toEqual({
+      tenant_id: tenantId,
       agent_id: "agent-a",
       daily_spent: 0,
       daily_remaining: MAX_PER_DAY,
@@ -143,10 +180,15 @@ describe("guardrail service", () => {
     const redis = new MemoryRedis();
     redis.setNow(now);
     let currentNow = now;
-    const service = createGuardrailService(redis, () => currentNow);
+    const service = createGuardrailService(
+      redis,
+      new StaticTenantPolicyResolver(),
+      () => currentNow
+    );
 
     for (let index = 0; index < RECENT_AUDITS_LIMIT + 2; index += 1) {
-      await service.recordAudit("agent-a", {
+      await service.recordAudit(tenantId, "agent-a", {
+        tenant_id: tenantId,
         agent_id: "agent-a",
         tool: "guarded_transfer",
         idempotency_key: `key-${index}`,
@@ -156,13 +198,13 @@ describe("guardrail service", () => {
       });
     }
 
-    await service.beginRequest("agent-a", "key-window", 50);
+    await service.beginRequest(tenantId, "agent-a", "key-window", 50);
     redis.setNow(now + DAILY_WINDOW_MS + MINUTE_WINDOW_MS + 1);
     currentNow = now + DAILY_WINDOW_MS + MINUTE_WINDOW_MS + 1;
 
-    const status = await service.getStatus("agent-a");
+    const status = await service.getStatus(tenantId, "agent-a");
     const cachedResponse = await redis.get(
-      "sentinel:agent-a:idem:resp:key-window"
+      "sentinel:default:agent-a:idem:resp:key-window"
     );
 
     expect(status.recent_audits).toHaveLength(RECENT_AUDITS_LIMIT);
@@ -197,6 +239,7 @@ describe("guardrail service", () => {
         if (this.responseReady && key.includes(":idem:resp:")) {
           return JSON.stringify({
             status: "PENDING",
+            tenant_id: tenantId,
             provider: "circle",
             provider_status: "pending",
             provider_reference_id: "transfer_1",
@@ -210,13 +253,18 @@ describe("guardrail service", () => {
       }
     }
 
-    const service = createGuardrailService(new ExistingResponseRedis(), () => 1_700_000_000_000);
-    const result = await service.beginRequest("agent-a", "key-4", 10);
+    const service = createGuardrailService(
+      new ExistingResponseRedis(),
+      new StaticTenantPolicyResolver(),
+      () => 1_700_000_000_000
+    );
+    const result = await service.beginRequest(tenantId, "agent-a", "key-4", 10);
 
     expect(result).toEqual({
       kind: "cached",
       response: {
         status: "PENDING",
+        tenant_id: tenantId,
         provider: "circle",
         provider_status: "pending",
         provider_reference_id: "transfer_1",
@@ -235,10 +283,15 @@ describe("guardrail service", () => {
     }
 
     const redis = new FallbackMessageRedis();
-    const service = createGuardrailService(redis, () => 1_700_000_000_000);
+    const service = createGuardrailService(
+      redis,
+      new StaticTenantPolicyResolver(),
+      () => 1_700_000_000_000
+    );
     await redis.lpush(
-      "sentinel:agent-a:audit:recent",
+      "sentinel:default:agent-a:audit:recent",
       JSON.stringify({
+        tenant_id: tenantId,
         agent_id: "agent-a",
         tool: "guarded_transfer",
         idempotency_key: "key-5",
@@ -249,12 +302,12 @@ describe("guardrail service", () => {
     );
     await redis.eval("", 0);
     await (redis as unknown as { zsets: Map<string, Array<{ score: number; member: string }>> })
-      .zsets.set("sentinel:agent-a:velocity:amount", [
+      .zsets.set("sentinel:default:agent-a:velocity:amount", [
         { score: 1_700_000_000_000, member: "malformed" }
       ]);
 
-    const rejected = await service.beginRequest("agent-a", "key-5", 25);
-    const status = await service.getStatus("agent-a");
+    const rejected = await service.beginRequest(tenantId, "agent-a", "key-5", 25);
+    const status = await service.getStatus(tenantId, "agent-a");
 
     expect(rejected).toEqual({
       kind: "rejected",
@@ -279,7 +332,12 @@ describe("guardrail service", () => {
     const service = createGuardrailService(new MemoryRedis());
 
     expect(
-      await service.beginRequest("agent-a", "8b4f4d90-b207-43de-bec8-b23e9bb7d281", 1)
+      await service.beginRequest(
+        tenantId,
+        "agent-a",
+        "8b4f4d90-b207-43de-bec8-b23e9bb7d281",
+        1
+      )
     ).toEqual({ kind: "accepted" });
 
     dateNow.mockRestore();

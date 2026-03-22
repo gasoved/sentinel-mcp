@@ -19,6 +19,7 @@ export type GuardedOperationErrorCode =
   | "UNSUPPORTED_CAPABILITY";
 
 export interface GuardedTransferInput {
+  tenant_id?: string;
   agent_id: string;
   destination_address: string;
   amount: number;
@@ -27,6 +28,7 @@ export interface GuardedTransferInput {
 }
 
 export interface GuardedRefundInput {
+  tenant_id?: string;
   agent_id: string;
   transfer_id: string;
   amount: number;
@@ -37,6 +39,7 @@ export interface GuardedRefundInput {
 export interface GuardedOperationResult {
   [key: string]: unknown;
   status: GuardedOperationStatus;
+  tenant_id: string;
   provider: ProviderName;
   provider_status: string;
   provider_reference_id: string;
@@ -60,6 +63,7 @@ export type GuardedOperationResponse =
 
 export interface HederaAuditRecord {
   tool: ToolName;
+  tenant_id: string;
   agent_id: string;
   idempotency_key: string;
   intent_hash: string;
@@ -68,6 +72,7 @@ export interface HederaAuditRecord {
 }
 
 export interface GuardrailStatus {
+  tenant_id: string;
   agent_id: string;
   daily_spent: number;
   daily_remaining: number;

@@ -32,6 +32,9 @@ describe("server, cli, logger, and runtime helpers", () => {
     vi.resetModules();
     vi.unmock("../src/index.js");
     vi.unmock("../src/hedera.js");
+    vi.unmock("../src/providers.js");
+    vi.unmock("../src/policy.js");
+    vi.unmock("../src/tenant.js");
   });
 
   it("registers both MCP tools and returns structured results", async () => {
@@ -41,7 +44,8 @@ describe("server, cli, logger, and runtime helpers", () => {
     createServer(
       dependencies.guardrails,
       dependencies.publishToolEvent,
-      dependencies.treasuryProvider,
+      dependencies.tenantResolver,
+      dependencies.treasuryProviders,
       dependencies.logger
     );
 
@@ -150,8 +154,8 @@ describe("server, cli, logger, and runtime helpers", () => {
       "{\"agent_id\":\"agent-a\"}"
     ]);
 
-    expect(guardrails.getStatus).toHaveBeenCalledWith("agent-a");
-    expect(guardrails.resetBudget).toHaveBeenCalledWith("agent-a");
+    expect(guardrails.getStatus).toHaveBeenCalledWith("default", "agent-a");
+    expect(guardrails.resetBudget).toHaveBeenCalledWith("default", "agent-a");
     expect(verifyMessage).toHaveBeenCalledWith(
       "https://mirror.test",
       "0.0.2",
@@ -252,8 +256,10 @@ describe("server, cli, logger, and runtime helpers", () => {
     }));
     vi.doMock("../src/config.js", () => ({
       loadConfig: vi.fn().mockReturnValue({
+        defaultTenantId: "default",
         provider: "circle",
         redisUrl: "redis://127.0.0.1:6379",
+        controlPlaneDbPath: ":memory:",
         hederaNetwork: "testnet",
         hederaOperatorId: "0.0.1",
         hederaOperatorKey: "key",
@@ -267,7 +273,13 @@ describe("server, cli, logger, and runtime helpers", () => {
       })
     }));
     vi.doMock("../src/providers.js", () => ({
-      createTreasuryProvider: vi.fn().mockReturnValue("provider")
+      getDefaultProviderBinding: vi.fn().mockReturnValue({
+        provider: "circle",
+        config: {}
+      }),
+      StoreBackedTenantTreasuryProviderResolver: vi
+        .fn()
+        .mockImplementation(() => "provider-resolver")
     }));
     vi.doMock("../src/hedera.js", () => ({
       createHederaClientFromEnv: vi.fn().mockReturnValue({
@@ -277,17 +289,27 @@ describe("server, cli, logger, and runtime helpers", () => {
       createHederaPublisher: vi.fn().mockReturnValue("publisher"),
       HederaTopicSubmitter: vi.fn().mockImplementation(() => "submitter")
     }));
+    vi.doMock("../src/tenant.js", () => ({
+      DefaultTenantResolver: vi.fn().mockImplementation(() => "tenant-resolver")
+    }));
+    vi.doMock("../src/policy.js", () => ({
+      StoreBackedTenantPolicyResolver: vi
+        .fn()
+        .mockImplementation(() => "policy-resolver")
+    }));
     vi.doMock("../src/server.js", () => ({
       createServer: vi.fn().mockReturnValue("server")
     }));
 
     const { createRuntime } = await import("../src/index.js");
-    const runtime = createRuntime();
+    const runtime = await createRuntime();
 
     expect(runtime).toEqual({
       config: {
+        defaultTenantId: "default",
         provider: "circle",
         redisUrl: "redis://127.0.0.1:6379",
+        controlPlaneDbPath: ":memory:",
         hederaNetwork: "testnet",
         hederaOperatorId: "0.0.1",
         hederaOperatorKey: "key",
@@ -299,6 +321,7 @@ describe("server, cli, logger, and runtime helpers", () => {
         circleChain: "ETH",
         coinbaseNetwork: "base-sepolia"
       },
+      controlPlane: expect.anything(),
       redisClient: { url: "redis://127.0.0.1:6379" },
       hederaClient: "hedera-client",
       server: "server"
@@ -318,8 +341,10 @@ describe("server, cli, logger, and runtime helpers", () => {
     }));
     vi.doMock("../src/config.js", () => ({
       loadConfig: vi.fn().mockReturnValue({
+        defaultTenantId: "default",
         provider: "circle",
         redisUrl: "redis://127.0.0.1:6379",
+        controlPlaneDbPath: ":memory:",
         hederaNetwork: "testnet",
         hederaOperatorId: "0.0.1",
         hederaOperatorKey: "key",
@@ -334,6 +359,12 @@ describe("server, cli, logger, and runtime helpers", () => {
       createGuardrailService: vi.fn().mockReturnValue({
         getStatus: vi.fn().mockResolvedValue({ ok: true }),
         resetBudget: vi.fn().mockResolvedValue(undefined)
+      })
+    }));
+    vi.doMock("../src/providers.js", () => ({
+      getDefaultProviderBinding: vi.fn().mockReturnValue({
+        provider: "circle",
+        config: {}
       })
     }));
 
@@ -563,8 +594,10 @@ describe("server, cli, logger, and runtime helpers", () => {
     }));
     vi.doMock("../src/config.js", () => ({
       loadConfig: vi.fn().mockReturnValue({
+        defaultTenantId: "default",
         provider: "circle",
         redisUrl: "redis://127.0.0.1:6379",
+        controlPlaneDbPath: ":memory:",
         hederaNetwork: "testnet",
         hederaOperatorId: "0.0.1",
         hederaOperatorKey: "key",
@@ -581,7 +614,21 @@ describe("server, cli, logger, and runtime helpers", () => {
       createGuardrailService: vi.fn().mockReturnValue("guardrails")
     }));
     vi.doMock("../src/providers.js", () => ({
-      createTreasuryProvider: vi.fn().mockReturnValue("provider")
+      getDefaultProviderBinding: vi.fn().mockReturnValue({
+        provider: "circle",
+        config: {}
+      }),
+      StoreBackedTenantTreasuryProviderResolver: vi
+        .fn()
+        .mockImplementation(() => "provider-resolver")
+    }));
+    vi.doMock("../src/tenant.js", () => ({
+      DefaultTenantResolver: vi.fn().mockImplementation(() => "tenant-resolver")
+    }));
+    vi.doMock("../src/policy.js", () => ({
+      StoreBackedTenantPolicyResolver: vi
+        .fn()
+        .mockImplementation(() => "policy-resolver")
     }));
     vi.doMock("../src/hedera.js", () => ({
       createHederaClientFromEnv: vi.fn().mockReturnValue({

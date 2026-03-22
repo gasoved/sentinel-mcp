@@ -4,13 +4,15 @@ import type {
   GuardrailStatus,
   HederaAuditRecord
 } from "./types.js";
+import type { TenantPolicyResolver } from "./policy.js";
+import { DEFAULT_TENANT_POLICY } from "./policy.js";
 
 const IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 const DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MINUTE_WINDOW_MS = 60 * 1000;
-const MAX_PER_TRANSACTION = 500;
-const MAX_PER_DAY = 2000;
-const MAX_TRANSACTIONS_PER_MINUTE = 5;
+const MAX_PER_TRANSACTION = DEFAULT_TENANT_POLICY.maxPerTransaction;
+const MAX_PER_DAY = DEFAULT_TENANT_POLICY.maxPerDay;
+const MAX_TRANSACTIONS_PER_MINUTE = DEFAULT_TENANT_POLICY.maxTransactionsPerMinute;
 const RECENT_AUDITS_LIMIT = 10;
 
 const ENFORCE_GUARDRAILS_SCRIPT = `
@@ -110,36 +112,50 @@ export type BeginRequestResult =
   | { kind: "rejected"; response: GuardedOperationErrorResult };
 
 export interface GuardrailService {
-  beginRequest(agentId: string, idempotencyKey: string, amount: number): Promise<BeginRequestResult>;
+  beginRequest(
+    tenantId: string,
+    agentId: string,
+    idempotencyKey: string,
+    amount: number
+  ): Promise<BeginRequestResult>;
   completeRequest(
+    tenantId: string,
     agentId: string,
     idempotencyKey: string,
     response: GuardedOperationResponse
   ): Promise<void>;
-  abandonRequest(agentId: string, idempotencyKey: string): Promise<void>;
-  recordAudit(agentId: string, record: HederaAuditRecord): Promise<void>;
-  getStatus(agentId: string): Promise<GuardrailStatus>;
-  resetBudget(agentId: string): Promise<void>;
+  abandonRequest(tenantId: string, agentId: string, idempotencyKey: string): Promise<void>;
+  recordAudit(tenantId: string, agentId: string, record: HederaAuditRecord): Promise<void>;
+  getStatus(tenantId: string, agentId: string): Promise<GuardrailStatus>;
+  resetBudget(tenantId: string, agentId: string): Promise<void>;
 }
 
-function getLockKey(agentId: string, idempotencyKey: string): string {
-  return `sentinel:${agentId}:idem:${idempotencyKey}`;
+function getLockKey(
+  tenantId: string,
+  agentId: string,
+  idempotencyKey: string
+): string {
+  return `sentinel:${tenantId}:${agentId}:idem:${idempotencyKey}`;
 }
 
-function getResponseKey(agentId: string, idempotencyKey: string): string {
-  return `sentinel:${agentId}:idem:resp:${idempotencyKey}`;
+function getResponseKey(
+  tenantId: string,
+  agentId: string,
+  idempotencyKey: string
+): string {
+  return `sentinel:${tenantId}:${agentId}:idem:resp:${idempotencyKey}`;
 }
 
-function getAmountKey(agentId: string): string {
-  return `sentinel:${agentId}:velocity:amount`;
+function getAmountKey(tenantId: string, agentId: string): string {
+  return `sentinel:${tenantId}:${agentId}:velocity:amount`;
 }
 
-function getCountKey(agentId: string): string {
-  return `sentinel:${agentId}:velocity:count`;
+function getCountKey(tenantId: string, agentId: string): string {
+  return `sentinel:${tenantId}:${agentId}:velocity:count`;
 }
 
-function getAuditKey(agentId: string): string {
-  return `sentinel:${agentId}:audit:recent`;
+function getAuditKey(tenantId: string, agentId: string): string {
+  return `sentinel:${tenantId}:${agentId}:audit:recent`;
 }
 
 function parseCachedResponse(value: string): GuardedOperationResponse {
@@ -164,18 +180,21 @@ function sumDailyAmounts(entries: string[]): number {
 
 export function createGuardrailService(
   redisClient: RedisClient,
+  policyResolver: TenantPolicyResolver = {
+    resolve: async () => DEFAULT_TENANT_POLICY
+  },
   nowProvider: () => number = () => Date.now()
 ): GuardrailService {
   return {
-    async beginRequest(agentId, idempotencyKey, amount) {
-      const responseKey = getResponseKey(agentId, idempotencyKey);
+    async beginRequest(tenantId, agentId, idempotencyKey, amount) {
+      const responseKey = getResponseKey(tenantId, agentId, idempotencyKey);
       const cached = await redisClient.get(responseKey);
 
       if (cached !== null) {
         return { kind: "cached", response: parseCachedResponse(cached) };
       }
 
-      const lockKey = getLockKey(agentId, idempotencyKey);
+      const lockKey = getLockKey(tenantId, agentId, idempotencyKey);
       const lockResult = await redisClient.set(
         lockKey,
         JSON.stringify({ status: "IN_PROGRESS" }),
@@ -203,18 +222,19 @@ export function createGuardrailService(
       }
 
       const now = nowProvider();
+      const policy = await policyResolver.resolve(tenantId);
       const guardrailResult = parseGuardrailResult(
         String(
           await redisClient.eval(
           ENFORCE_GUARDRAILS_SCRIPT,
           2,
-          getAmountKey(agentId),
-          getCountKey(agentId),
+          getAmountKey(tenantId, agentId),
+          getCountKey(tenantId, agentId),
           amount.toString(),
           now.toString(),
-          MAX_PER_TRANSACTION.toString(),
-          MAX_PER_DAY.toString(),
-          MAX_TRANSACTIONS_PER_MINUTE.toString(),
+          policy.maxPerTransaction.toString(),
+          policy.maxPerDay.toString(),
+          policy.maxTransactionsPerMinute.toString(),
           DAILY_WINDOW_MS.toString(),
           MINUTE_WINDOW_MS.toString(),
           `${idempotencyKey}|${amount.toFixed(2)}`,
@@ -239,61 +259,68 @@ export function createGuardrailService(
         retryable: false
       };
 
-      await this.completeRequest(agentId, idempotencyKey, response);
+      await this.completeRequest(tenantId, agentId, idempotencyKey, response);
 
       return { kind: "rejected", response };
     },
 
-    async completeRequest(agentId, idempotencyKey, response) {
+    async completeRequest(tenantId, agentId, idempotencyKey, response) {
       await redisClient.set(
-        getResponseKey(agentId, idempotencyKey),
+        getResponseKey(tenantId, agentId, idempotencyKey),
         JSON.stringify(response),
         "EX",
         IDEMPOTENCY_TTL_SECONDS
       );
     },
 
-    async abandonRequest(agentId, idempotencyKey) {
-      await redisClient.del(getLockKey(agentId, idempotencyKey));
+    async abandonRequest(tenantId, agentId, idempotencyKey) {
+      await redisClient.del(getLockKey(tenantId, agentId, idempotencyKey));
     },
 
-    async recordAudit(agentId, record) {
-      const auditKey = getAuditKey(agentId);
+    async recordAudit(tenantId, agentId, record) {
+      const auditKey = getAuditKey(tenantId, agentId);
 
       await redisClient.lpush(auditKey, JSON.stringify(record));
       await redisClient.ltrim(auditKey, 0, RECENT_AUDITS_LIMIT - 1);
     },
 
-    async getStatus(agentId) {
+    async getStatus(tenantId, agentId) {
       const now = nowProvider();
+      const policy = await policyResolver.resolve(tenantId);
       const dailyEntries = await redisClient.zrangebyscore(
-        getAmountKey(agentId),
+        getAmountKey(tenantId, agentId),
         now - DAILY_WINDOW_MS,
         "+inf"
       );
       const recentAuditEntries = await redisClient.lrange(
-        getAuditKey(agentId),
+        getAuditKey(tenantId, agentId),
         0,
         RECENT_AUDITS_LIMIT - 1
       );
       const transactionsLastMinute = await redisClient.zcount(
-        getCountKey(agentId),
+        getCountKey(tenantId, agentId),
         now - MINUTE_WINDOW_MS,
         "+inf"
       );
       const dailySpent = sumDailyAmounts(dailyEntries);
 
       return {
+        tenant_id: tenantId,
         agent_id: agentId,
         daily_spent: Number(dailySpent.toFixed(2)),
-        daily_remaining: Number(Math.max(0, MAX_PER_DAY - dailySpent).toFixed(2)),
+        daily_remaining: Number(
+          Math.max(0, policy.maxPerDay - dailySpent).toFixed(2)
+        ),
         transactions_last_minute: transactionsLastMinute,
         recent_audits: recentAuditEntries.map((entry) => JSON.parse(entry) as HederaAuditRecord)
       };
     },
 
-    async resetBudget(agentId) {
-      await redisClient.del(getAmountKey(agentId), getCountKey(agentId));
+    async resetBudget(tenantId, agentId) {
+      await redisClient.del(
+        getAmountKey(tenantId, agentId),
+        getCountKey(tenantId, agentId)
+      );
     }
   };
 }

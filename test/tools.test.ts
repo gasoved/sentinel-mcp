@@ -27,6 +27,7 @@ describe("guarded tool handlers", () => {
 
     expect(result).toEqual({
       status: "PENDING",
+      tenant_id: "default",
       provider: "circle",
       provider_status: "pending",
       provider_reference_id: "transfer_1",
@@ -38,7 +39,7 @@ describe("guarded tool handlers", () => {
   });
 
   it("returns the cached response on duplicate idempotency keys", async () => {
-    const { dependencies } = createToolDependencies();
+    const { dependencies, treasuryProvider } = createToolDependencies();
     const input = {
       agent_id: "agent-a",
       destination_address: "0x2222222222222222222222222222222222222222",
@@ -51,7 +52,7 @@ describe("guarded tool handlers", () => {
 
     expect(second).toEqual(first);
     expect(dependencies.publishToolEvent).toHaveBeenCalledTimes(1);
-    expect(dependencies.treasuryProvider.createTransfer).toHaveBeenCalledTimes(1);
+    expect(treasuryProvider.createTransfer).toHaveBeenCalledTimes(1);
   });
 
   it("hits the daily velocity limit on the fifth call", async () => {
@@ -176,8 +177,8 @@ describe("guarded tool handlers", () => {
   });
 
   it("returns provider errors when provider execution fails", async () => {
-    const { dependencies } = createToolDependencies();
-    vi.mocked(dependencies.treasuryProvider.createTransfer).mockRejectedValueOnce(
+    const { dependencies, treasuryProvider } = createToolDependencies();
+    vi.mocked(treasuryProvider.createTransfer).mockRejectedValueOnce(
       new Error("Circle exploded")
     );
 
@@ -197,8 +198,8 @@ describe("guarded tool handlers", () => {
   });
 
   it("uses fallback provider and audit error messages for non-Error failures", async () => {
-    const { dependencies } = createToolDependencies();
-    vi.mocked(dependencies.treasuryProvider.createTransfer).mockRejectedValueOnce(
+    const { dependencies, treasuryProvider } = createToolDependencies();
+    vi.mocked(treasuryProvider.createTransfer).mockRejectedValueOnce(
       "provider broke"
     );
 
@@ -254,12 +255,12 @@ describe("guarded tool handlers", () => {
   });
 
   it("returns unsupported capability when provider does not support refunds", async () => {
-    const { dependencies } = createToolDependencies();
-    Object.assign(dependencies.treasuryProvider, {
+    const { dependencies, treasuryProvider } = createToolDependencies();
+    Object.assign(treasuryProvider, {
       name: "coinbase",
       capabilities: new Set(["stablecoin_transfer"])
     });
-    vi.mocked(dependencies.treasuryProvider.supports).mockImplementation(
+    vi.mocked(treasuryProvider.supports).mockImplementation(
       (capability: string) => capability === "stablecoin_transfer"
     );
 
@@ -279,12 +280,12 @@ describe("guarded tool handlers", () => {
   });
 
   it("returns unsupported capability when provider does not support transfers", async () => {
-    const { dependencies } = createToolDependencies();
-    Object.assign(dependencies.treasuryProvider, {
+    const { dependencies, treasuryProvider } = createToolDependencies();
+    Object.assign(treasuryProvider, {
       name: "coinbase",
       capabilities: new Set()
     });
-    vi.mocked(dependencies.treasuryProvider.supports).mockReturnValue(false);
+    vi.mocked(treasuryProvider.supports).mockReturnValue(false);
 
     const result = await handleGuardedTransfer(dependencies, {
       agent_id: "agent-a",
@@ -361,6 +362,7 @@ describe("guarded tool handlers", () => {
     });
     const publishToolEvent = createHederaPublisher({ submitIntent });
     const payload = {
+      tenant_id: "default",
       agent_id: "agent-a",
       tool: "guarded_transfer" as const,
       amount: 12.5,
