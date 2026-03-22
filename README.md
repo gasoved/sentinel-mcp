@@ -20,6 +20,12 @@ The runtime is tenant-aware, but single-tenant usage stays simple: if a request 
 - Ships a CLI for status, budget reset, Hedera verification, and direct MCP tool calls over stdio
 - Enforces `100%` lines, branches, statements, and functions coverage for the `src/` runtime tree via Vitest
 
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Deployment](docs/deployment.md)
+- [Testing](docs/testing.md)
+
 ## Provider Model
 
 Sentinel is capabilities-first. MCP tools stay generic and the active treasury backend is selected at startup.
@@ -180,36 +186,6 @@ npm run cli -- tenant:set-policy treasury-eu --input '{"maxPerDay":1500,"allowed
 npm run cli -- tenant:bind-provider treasury-eu --provider circle --input '{"circleEnvironment":"sandbox","circleChain":"ETH"}'
 ```
 
-## Docker Compose
-
-Local containerized workflow:
-
-```bash
-cp .env.example .env
-docker compose up --build
-```
-
-Recommended `.env` values for the Compose stack:
-
-```bash
-SENTINEL_TRANSPORT=http
-SENTINEL_HTTP_HOST=0.0.0.0
-SENTINEL_HTTP_PORT=3000
-REDIS_URL=redis://redis:6379
-```
-
-The containerized app is then available at:
-
-- `http://127.0.0.1:3000/mcp`
-- `http://127.0.0.1:3000/health`
-
-Notes:
-
-- Compose is intended for local/dev and small internal deployments.
-- The Compose app service uses Streamable HTTP.
-- Native local `stdio` usage remains available outside Compose.
-- Redis runs as a sidecar service and the SQLite control-plane database is persisted under `./.sentinel/`.
-
 ## MCP Tool Contracts
 
 ### `guarded_transfer`
@@ -305,80 +281,6 @@ Example:
 }
 ```
 
-## Guardrail Flow
-
-For each guarded request, Sentinel applies this order:
-
-1. Validate the MCP input schema.
-2. Resolve the tenant and active provider binding.
-3. Enforce tenant policy:
-   - reject with `POLICY_VIOLATION` if the resolved provider is not in `allowedProviders`
-   - reject with `APPROVAL_REQUIRED` if `amount` exceeds `approvalThreshold`
-4. Enforce provider capability support for the requested tool.
-5. Acquire the Redis idempotency lock and evaluate velocity/budget guardrails.
-6. Publish the canonical intent hash to Hedera HCS.
-7. Execute the provider operation.
-8. Cache the final response under the idempotency key.
-
-`POLICY_VIOLATION` and `APPROVAL_REQUIRED` are side-effect free outcomes: Sentinel does not touch Redis counters, publish to Hedera, or call the provider when those policy checks fail.
-
-Duplicate requests with the same `tenant_id`, `agent_id`, and `idempotency_key` return the cached response and do not hit Hedera or the provider again.
-
-## Redis State Model
-
-Sentinel stores state under per-tenant and per-agent keys:
-
-- `sentinel:{tenant_id}:{agent_id}:idem:{idempotency_key}`
-- `sentinel:{tenant_id}:{agent_id}:idem:resp:{idempotency_key}`
-- `sentinel:{tenant_id}:{agent_id}:velocity:amount`
-- `sentinel:{tenant_id}:{agent_id}:velocity:count`
-- `sentinel:{tenant_id}:{agent_id}:audit:recent`
-
-## Hedera Audit Trail
-
-Successful requests submit the SHA-256 hash of a canonical JSON payload shaped like:
-
-```json
-{
-  "tenant_id": "default",
-  "agent_id": "agent-a",
-  "tool": "guarded_transfer",
-  "amount": 25.5,
-  "destination": "0x1111111111111111111111111111111111111111",
-  "idempotency_key": "8fc148c1-bfc9-4d4b-b38c-03d032521861",
-  "timestamp": "2026-03-22T08:00:00.000Z"
-}
-```
-
-Every successful tool response includes:
-
-- `hedera_consensus_timestamp`
-- `hedera_sequence_number`
-
-## Tenant Model
-
-- Sentinel auto-seeds the default tenant into the local SQLite control-plane database.
-- Existing single-tenant `.env` setups continue to work unchanged through `SENTINEL_DEFAULT_TENANT_ID=default`.
-- Tenant policies and provider bindings are managed through the CLI:
-  - `tenant:list`
-  - `tenant:create`
-  - `tenant:show`
-  - `tenant:set-policy`
-  - `tenant:bind-provider`
-- Non-default tenant secrets can be supplied with env prefixes like `SENTINEL_TENANT_TENANT_A_*`.
-
-## Provider Notes
-
-Circle:
-
-- `guarded_transfer` calls `circle.transfers.createTransfer(...)`
-- `guarded_refund` calls `circle.payments.refundPayment(...)`
-
-Coinbase:
-
-- `guarded_transfer` uses Coinbase CDP EVM transaction sending and encodes an ERC-20 `transfer(...)` call against the configured USDC contract
-- `guarded_refund` is intentionally unsupported today
-
 ## CLI Commands
 
 - `sentinel status --agent-id <id>`
@@ -400,25 +302,13 @@ Coinbase:
 - `sentinel verify <topicId> <sequenceNumber>`
   - fetches a Hedera mirror node topic message by topic and sequence number
 - `sentinel ping`
-  - opens an MCP stdio session and executes the JSON-RPC ping handshake against the server
+  - opens an MCP stdio session and executes the MCP handshake against the server
 - `sentinel tools`
-  - opens an MCP stdio session and lists the tools exposed by the server over JSON-RPC
+  - opens an MCP stdio session and lists the tools exposed by the server
 - `sentinel call <toolName> [--input <json> | --input-file <path>]`
-  - opens an MCP stdio session and invokes the exact MCP tool method an agent would call
+  - opens an MCP stdio session and invokes the same MCP tool call an agent would use
 - Global MCP debug flags:
   - `--server-command <command>`
   - `--server-arg <arg>`
   - `--server-cwd <cwd>`
   - use these to point the CLI at a custom server process instead of the default local `dist/index.js` or `src/index.ts`
-
-## Project Structure
-
-- `src/index.ts`: MCP bootstrap
-- `src/cli.ts`: diagnostics CLI
-- `src/server.ts`: MCP tool registration
-- `src/tools.ts`: guarded operation orchestration
-- `src/provider.ts`: normalized provider contract
-- `src/circle.ts`: Circle adapter
-- `src/coinbase.ts`: Coinbase CDP adapter
-- `src/budget.ts`: Redis idempotency, rate limiting, and audit status store
-- `src/hedera.ts`: Hedera hashing, submission, and mirror verification
