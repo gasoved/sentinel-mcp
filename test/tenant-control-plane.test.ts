@@ -29,6 +29,7 @@ import {
 } from "../src/policy.js";
 import {
   getDefaultProviderBinding,
+  parseProviderName,
   StoreBackedTenantTreasuryProviderResolver
 } from "../src/providers.js";
 import {
@@ -237,6 +238,48 @@ describe("tenant, control plane, and provider helpers", () => {
     });
     await expect(resolver.resolve("tenant-missing")).rejects.toThrow(
       'No provider binding configured for tenant "tenant-missing".'
+    );
+  });
+
+  it("rejects unsupported provider names during parsing and provider resolution", async () => {
+    expect(() => parseProviderName("stripe")).toThrow(
+      'Unsupported provider "stripe". Expected one of: circle, coinbase.'
+    );
+
+    const resolver = new StoreBackedTenantTreasuryProviderResolver(
+      {
+        getProviderBinding: vi.fn().mockResolvedValue({
+          provider: "stripe",
+          config: {}
+        })
+      } as never,
+      {
+        defaultTenantId: "default",
+        provider: "circle",
+        redisUrl: "redis://127.0.0.1:6379",
+        controlPlaneDbPath: ":memory:",
+        hederaNetwork: "testnet",
+        hederaOperatorId: "0.0.1",
+        hederaOperatorKey: "key",
+        hederaTopicId: "0.0.2",
+        hederaMirrorNodeUrl: "https://mirror.test",
+        circleApiKey: "circle-key",
+        circleEnvironment: "sandbox",
+        circleWalletId: "wallet-1",
+        circleChain: "ETH",
+        coinbaseApiKeyId: "coinbase-key-id",
+        coinbaseApiKeySecret: "coinbase-key-secret",
+        coinbaseWalletSecret: "coinbase-wallet-secret",
+        coinbaseBasePath: "https://coinbase.test",
+        coinbaseSourceAddress: "0x1111111111111111111111111111111111111111",
+        coinbaseNetwork: "base-sepolia",
+        coinbaseUsdcContractAddress:
+          "0x2222222222222222222222222222222222222222"
+      } as const
+    );
+
+    await expect(resolver.resolve("tenant-a")).rejects.toThrow(
+      'Unsupported provider "stripe". Expected one of: circle, coinbase.'
     );
   });
 

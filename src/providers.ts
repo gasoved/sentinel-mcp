@@ -11,6 +11,16 @@ import type { TreasuryProvider } from "./provider.js";
 import { DEFAULT_TENANT_ID } from "./tenant.js";
 import type { ProviderName } from "./types.js";
 
+export function parseProviderName(value: string): ProviderName {
+  if (value === "circle" || value === "coinbase") {
+    return value;
+  }
+
+  throw new Error(
+    `Unsupported provider "${value}". Expected one of: circle, coinbase.`
+  );
+}
+
 function tenantEnvPrefix(tenantId: string): string {
   return `SENTINEL_TENANT_${tenantId
     .replace(/[^a-zA-Z0-9]/g, "_")
@@ -31,12 +41,14 @@ function getTenantEnv(
 
 function createProviderFromBinding(
   tenantId: string,
-  provider: ProviderName,
+  provider: string,
   bindingConfig: Record<string, unknown>,
   config: SentinelConfig,
   env: NodeJS.ProcessEnv
 ): TreasuryProvider {
-  if (provider === "coinbase") {
+  const providerName = parseProviderName(provider);
+
+  if (providerName === "coinbase") {
     return createCoinbaseProvider({
       coinbaseApiKeyId:
         getTenantEnv(tenantId, env, "COINBASE_API_KEY_ID") ??
@@ -84,7 +96,7 @@ function createProviderFromBinding(
 export function getDefaultProviderBinding(
   config: SentinelConfig
 ): TenantProviderBinding {
-  if (config.provider === "coinbase") {
+  if (parseProviderName(config.provider) === "coinbase") {
     return {
       provider: "coinbase",
       config: {

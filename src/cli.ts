@@ -16,7 +16,7 @@ import type { ControlPlaneStore } from "./control-plane.js";
 import { SqliteControlPlaneStore } from "./control-plane.js";
 import { verifyHederaMessage } from "./hedera.js";
 import { StoreBackedTenantPolicyResolver } from "./policy.js";
-import { getDefaultProviderBinding } from "./providers.js";
+import { getDefaultProviderBinding, parseProviderName } from "./providers.js";
 
 export interface McpClientSession {
   ping(): Promise<unknown>;
@@ -35,6 +35,16 @@ export function parseJsonInput(value: string): Record<string, unknown> {
   } catch (error) {
     throw new InvalidArgumentError(
       error instanceof Error ? error.message : "Invalid JSON input."
+    );
+  }
+}
+
+function parseProviderInput(value: string): "circle" | "coinbase" {
+  try {
+    return parseProviderName(value);
+  } catch (error) {
+    throw new InvalidArgumentError(
+      error instanceof Error ? error.message : "Invalid provider."
     );
   }
 }
@@ -299,7 +309,7 @@ export function createCli(
   program
     .command("tenant:bind-provider")
     .argument("<tenantId>", "Tenant identifier")
-    .requiredOption("--provider <provider>", "Provider name")
+    .requiredOption("--provider <provider>", "Provider name", parseProviderInput)
     .option(
       "--input <json>",
       "Inline JSON object with non-secret provider config",
@@ -315,7 +325,7 @@ export function createCli(
       async (
         tenantId: string,
         options: {
-          provider: string;
+          provider: "circle" | "coinbase";
           input?: Record<string, unknown>;
           inputFile?: Record<string, unknown>;
         }
@@ -327,7 +337,7 @@ export function createCli(
         }
 
         await controlPlane.bindProvider(tenantId, {
-          provider: options.provider as "circle" | "coinbase",
+          provider: options.provider,
           config: options.input ?? options.inputFile ?? {}
         });
         console.log(`Tenant provider updated: ${tenantId}`);

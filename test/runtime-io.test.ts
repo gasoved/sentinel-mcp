@@ -221,6 +221,17 @@ describe("server, cli, logger, and runtime helpers", () => {
       ])
     ).rejects.toThrow();
 
+    await expect(
+      cli.parseAsync([
+        "node",
+        "sentinel",
+        "tenant:bind-provider",
+        "tenant-a",
+        "--provider",
+        "stripe"
+      ])
+    ).rejects.toThrow('process.exit unexpectedly called with "1"');
+
     rmSync(inputFile, { force: true });
   });
 
