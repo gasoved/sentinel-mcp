@@ -1,16 +1,36 @@
 import { Chain } from "@circle-fin/circle-sdk";
 
+import type { ProviderName } from "./types.js";
+
+type CoinbaseNetwork =
+  | "base"
+  | "base-sepolia"
+  | "ethereum"
+  | "ethereum-sepolia"
+  | "avalanche"
+  | "polygon"
+  | "optimism"
+  | "arbitrum";
+
 export interface SentinelConfig {
+  provider: ProviderName;
   redisUrl: string;
   hederaNetwork: "testnet" | "mainnet";
   hederaOperatorId: string;
   hederaOperatorKey: string;
   hederaTopicId: string;
   hederaMirrorNodeUrl: string;
-  circleApiKey: string;
+  circleApiKey?: string;
   circleEnvironment: "sandbox" | "production";
-  circleWalletId: string;
+  circleWalletId?: string;
   circleChain: Chain;
+  coinbaseApiKeyId?: string;
+  coinbaseApiKeySecret?: string;
+  coinbaseWalletSecret?: string;
+  coinbaseBasePath?: string;
+  coinbaseSourceAddress?: string;
+  coinbaseNetwork: CoinbaseNetwork;
+  coinbaseUsdcContractAddress?: string;
 }
 
 function requireEnv(name: string, env: NodeJS.ProcessEnv): string {
@@ -41,13 +61,45 @@ function parseCircleChain(value: string): Chain {
   return normalized as Chain;
 }
 
+function parseProvider(value: string | undefined): ProviderName {
+  if (value === "coinbase") {
+    return "coinbase";
+  }
+
+  return "circle";
+}
+
+function parseCoinbaseNetwork(value: string | undefined): CoinbaseNetwork {
+  const normalized = (value ?? "base-sepolia").toLowerCase();
+  const supportedNetworks: CoinbaseNetwork[] = [
+    "base",
+    "base-sepolia",
+    "ethereum",
+    "ethereum-sepolia",
+    "avalanche",
+    "polygon",
+    "optimism",
+    "arbitrum"
+  ];
+
+  if (!supportedNetworks.includes(normalized as CoinbaseNetwork)) {
+    throw new Error(
+      `Unsupported COINBASE_NETWORK value: ${value}. Expected one of ${supportedNetworks.join(", ")}`
+    );
+  }
+
+  return normalized as CoinbaseNetwork;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig {
   const hederaNetwork =
     env.HEDERA_NETWORK === "mainnet" ? "mainnet" : "testnet";
   const circleEnvironment =
     env.CIRCLE_ENVIRONMENT === "production" ? "production" : "sandbox";
+  const provider = parseProvider(env.SENTINEL_PROVIDER);
 
-  return {
+  const config: SentinelConfig = {
+    provider,
     redisUrl: env.REDIS_URL ?? "redis://127.0.0.1:6379",
     hederaNetwork,
     hederaOperatorId: requireEnv("HEDERA_OPERATOR_ID", env),
@@ -55,9 +107,34 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig
     hederaTopicId: requireEnv("HEDERA_TOPIC_ID", env),
     hederaMirrorNodeUrl:
       env.HEDERA_MIRROR_NODE_URL ?? getDefaultMirrorNodeUrl(hederaNetwork),
-    circleApiKey: requireEnv("CIRCLE_API_KEY", env),
+    circleApiKey: env.CIRCLE_API_KEY,
     circleEnvironment,
-    circleWalletId: requireEnv("CIRCLE_WALLET_ID", env),
-    circleChain: parseCircleChain(env.CIRCLE_CHAIN ?? "ETH")
+    circleWalletId: env.CIRCLE_WALLET_ID,
+    circleChain: parseCircleChain(env.CIRCLE_CHAIN ?? "ETH"),
+    coinbaseApiKeyId: env.COINBASE_API_KEY_ID,
+    coinbaseApiKeySecret: env.COINBASE_API_KEY_SECRET,
+    coinbaseWalletSecret: env.COINBASE_WALLET_SECRET,
+    coinbaseBasePath: env.COINBASE_BASE_PATH,
+    coinbaseSourceAddress: env.COINBASE_SOURCE_ADDRESS,
+    coinbaseNetwork: parseCoinbaseNetwork(env.COINBASE_NETWORK),
+    coinbaseUsdcContractAddress: env.COINBASE_USDC_CONTRACT_ADDRESS
   };
+
+  if (provider === "circle") {
+    config.circleApiKey = requireEnv("CIRCLE_API_KEY", env);
+    config.circleWalletId = requireEnv("CIRCLE_WALLET_ID", env);
+  }
+
+  if (provider === "coinbase") {
+    config.coinbaseApiKeyId = requireEnv("COINBASE_API_KEY_ID", env);
+    config.coinbaseApiKeySecret = requireEnv("COINBASE_API_KEY_SECRET", env);
+    config.coinbaseWalletSecret = requireEnv("COINBASE_WALLET_SECRET", env);
+    config.coinbaseSourceAddress = requireEnv("COINBASE_SOURCE_ADDRESS", env);
+    config.coinbaseUsdcContractAddress = requireEnv(
+      "COINBASE_USDC_CONTRACT_ADDRESS",
+      env
+    );
+  }
+
+  return config;
 }

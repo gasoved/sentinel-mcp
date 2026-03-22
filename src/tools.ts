@@ -1,10 +1,10 @@
 import { ZodError, z } from "zod";
 
 import type { GuardrailService } from "./budget.js";
-import type { CircleProvider } from "./circle.js";
 import type { PublishToolEvent } from "./hedera.js";
 import { toAuditRecord } from "./hedera.js";
 import type { Logger } from "./logger.js";
+import type { TreasuryProvider } from "./provider.js";
 import type {
   GuardedOperationErrorResult,
   GuardedOperationResponse,
@@ -36,7 +36,7 @@ export interface ToolDependencies {
   logger: Logger;
   guardrails: GuardrailService;
   publishToolEvent: PublishToolEvent;
-  circleProvider: CircleProvider;
+  treasuryProvider: TreasuryProvider;
   now: () => Date;
 }
 
@@ -46,6 +46,18 @@ function invalidDestinationResponse(
 ): GuardedOperationErrorResult {
   return {
     error: "INVALID_DESTINATION",
+    message,
+    idempotency_key: idempotencyKey,
+    retryable: false
+  };
+}
+
+function invalidRequestResponse(
+  idempotencyKey: string | undefined,
+  message: string
+): GuardedOperationErrorResult {
+  return {
+    error: "INVALID_REQUEST",
     message,
     idempotency_key: idempotencyKey,
     retryable: false
@@ -76,6 +88,26 @@ function auditErrorResponse(
   };
 }
 
+function unsupportedCapabilityResponse(
+  idempotencyKey: string,
+  message: string
+): GuardedOperationErrorResult {
+  return {
+    error: "UNSUPPORTED_CAPABILITY",
+    message,
+    idempotency_key: idempotencyKey,
+    retryable: false
+  };
+}
+
+function getIdempotencyKey(input: unknown): string | undefined {
+  if (typeof input === "object" && input !== null && "idempotency_key" in input) {
+    return String((input as Record<string, unknown>).idempotency_key);
+  }
+
+  return undefined;
+}
+
 async function executeOperation(
   dependencies: ToolDependencies,
   toolName: ToolName,
@@ -84,6 +116,7 @@ async function executeOperation(
     provider_reference_id: string;
     provider_status: string;
     status: GuardedOperationResult["status"];
+    provider_metadata?: Record<string, unknown>;
   }>,
   auditDestination: string
 ): Promise<GuardedOperationResponse> {
@@ -116,20 +149,14 @@ async function executeOperation(
       toAuditRecord(auditPayload, hederaReceipt)
     );
 
-    let providerResult: {
-      provider_reference_id: string;
-      provider_status: string;
-      status: GuardedOperationResult["status"];
-    };
+    let providerResult: Awaited<ReturnType<typeof executeProvider>>;
 
     try {
       providerResult = await executeProvider();
     } catch (error) {
       const response = providerErrorResponse(
         input.idempotency_key,
-        error instanceof Error
-          ? error.message
-          : "Provider execution failed."
+        error instanceof Error ? error.message : "Provider execution failed."
       );
 
       await dependencies.guardrails.completeRequest(
@@ -143,11 +170,13 @@ async function executeOperation(
 
     const response: GuardedOperationResult = {
       status: providerResult.status,
+      provider: dependencies.treasuryProvider.name,
       provider_status: providerResult.provider_status,
       provider_reference_id: providerResult.provider_reference_id,
       idempotency_key: input.idempotency_key,
       hedera_consensus_timestamp: hederaReceipt.hedera_consensus_timestamp,
-      hedera_sequence_number: hederaReceipt.hedera_sequence_number
+      hedera_sequence_number: hederaReceipt.hedera_sequence_number,
+      provider_metadata: providerResult.provider_metadata
     };
 
     await dependencies.guardrails.completeRequest(
@@ -184,10 +213,15 @@ export function parseGuardedTransferInput(
       error.issues.some((issue) => issue.path.includes("destination_address"))
     ) {
       return invalidDestinationResponse(
-        typeof input === "object" && input !== null && "idempotency_key" in input
-          ? String((input as Record<string, unknown>).idempotency_key)
-          : undefined,
+        getIdempotencyKey(input),
         "destination_address must be a valid EVM address."
+      );
+    }
+
+    if (error instanceof ZodError) {
+      return invalidRequestResponse(
+        getIdempotencyKey(input),
+        error.issues[0]?.message ?? "Invalid transfer request."
       );
     }
 
@@ -195,19 +229,39 @@ export function parseGuardedTransferInput(
   }
 }
 
-export function parseGuardedRefundInput(input: unknown): GuardedRefundInput {
-  return guardedRefundSchema.parse(input) as GuardedRefundInput;
+export function parseGuardedRefundInput(
+  input: unknown
+): GuardedRefundInput | GuardedOperationErrorResult {
+  try {
+    return guardedRefundSchema.parse(input) as GuardedRefundInput;
+  } catch (error) {
+    if (error instanceof ZodError) {
+      return invalidRequestResponse(
+        getIdempotencyKey(input),
+        error.issues[0]?.message ?? "Invalid refund request."
+      );
+    }
+
+    throw error;
+  }
 }
 
 export async function handleGuardedTransfer(
   dependencies: ToolDependencies,
   input: GuardedTransferInput
 ): Promise<GuardedOperationResponse> {
+  if (!dependencies.treasuryProvider.supports("stablecoin_transfer")) {
+    return unsupportedCapabilityResponse(
+      input.idempotency_key,
+      `Provider "${dependencies.treasuryProvider.name}" does not support guarded transfers.`
+    );
+  }
+
   return executeOperation(
     dependencies,
     "guarded_transfer",
     input,
-    async () => dependencies.circleProvider.createTransfer(input),
+    async () => dependencies.treasuryProvider.createTransfer(input),
     input.destination_address
   );
 }
@@ -216,11 +270,18 @@ export async function handleGuardedRefund(
   dependencies: ToolDependencies,
   input: GuardedRefundInput
 ): Promise<GuardedOperationResponse> {
+  if (!dependencies.treasuryProvider.supports("stablecoin_refund")) {
+    return unsupportedCapabilityResponse(
+      input.idempotency_key,
+      `Provider "${dependencies.treasuryProvider.name}" does not support guarded refunds.`
+    );
+  }
+
   return executeOperation(
     dependencies,
     "guarded_refund",
     input,
-    async () => dependencies.circleProvider.createRefund(input),
+    async () => dependencies.treasuryProvider.createRefund(input),
     input.transfer_id
   );
 }

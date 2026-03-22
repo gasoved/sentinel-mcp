@@ -10,22 +10,12 @@ import {
   TransferRequestSourceWalletLocationTypeEnum
 } from "@circle-fin/circle-sdk";
 
-import type {
-  GuardedRefundInput,
-  GuardedTransferInput,
-  GuardedOperationStatus
-} from "./types.js";
-
-export interface ProviderResponse {
-  provider_reference_id: string;
-  provider_status: string;
-  status: GuardedOperationStatus;
-}
-
-export interface CircleProvider {
-  createTransfer(input: GuardedTransferInput): Promise<ProviderResponse>;
-  createRefund(input: GuardedRefundInput): Promise<ProviderResponse>;
-}
+import {
+  BaseTreasuryProvider,
+  type ProviderResponse,
+  type TreasuryProvider
+} from "./provider.js";
+import type { GuardedRefundInput, GuardedTransferInput, GuardedOperationStatus } from "./types.js";
 
 function mapTransferStatus(status: string | undefined): GuardedOperationStatus {
   if (status === "complete") {
@@ -55,12 +45,20 @@ function mapRefundReason(reason?: string): ReversalReason | undefined {
   return undefined;
 }
 
-export class CircleSdkProvider implements CircleProvider {
+export class CircleSdkProvider extends BaseTreasuryProvider {
+  readonly name = "circle" as const;
+  readonly capabilities = new Set([
+    "stablecoin_transfer",
+    "stablecoin_refund"
+  ] as const);
+
   constructor(
     private readonly circle: Circle,
     private readonly walletId: string,
     private readonly chain: Chain
-  ) {}
+  ) {
+    super();
+  }
 
   async createTransfer(input: GuardedTransferInput): Promise<ProviderResponse> {
     const request: TransferCreationRequest = {
@@ -90,7 +88,11 @@ export class CircleSdkProvider implements CircleProvider {
     return {
       provider_reference_id: transfer.id,
       provider_status: transfer.status,
-      status: mapTransferStatus(transfer.status)
+      status: mapTransferStatus(transfer.status),
+      provider_metadata: {
+        chain: this.chain,
+        source_wallet_id: this.walletId
+      }
     };
   }
 
@@ -117,7 +119,10 @@ export class CircleSdkProvider implements CircleProvider {
     return {
       provider_reference_id: refund.id,
       provider_status: refund.status,
-      status: mapTransferStatus(refund.status)
+      status: mapTransferStatus(refund.status),
+      provider_metadata: {
+        payment_id: input.transfer_id
+      }
     };
   }
 }
@@ -127,7 +132,7 @@ export function createCircleProvider(config: {
   circleEnvironment: "sandbox" | "production";
   circleWalletId: string;
   circleChain: Chain;
-}): CircleProvider {
+}): TreasuryProvider {
   const circle = new Circle(
     config.circleApiKey,
     config.circleEnvironment === "production"

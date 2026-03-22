@@ -1,4 +1,10 @@
 export type ToolName = "guarded_transfer" | "guarded_refund";
+export type ProviderName = "circle" | "coinbase";
+export type ProviderCapability =
+  | "stablecoin_transfer"
+  | "stablecoin_refund"
+  | "wallet_balance"
+  | "transaction_status";
 
 export type GuardedOperationStatus = "PENDING" | "COMPLETE" | "FAILED";
 
@@ -6,9 +12,11 @@ export type GuardedOperationErrorCode =
   | "IDEMPOTENCY_CONFLICT"
   | "BUDGET_EXCEEDED"
   | "RATE_LIMITED"
+  | "INVALID_REQUEST"
   | "INVALID_DESTINATION"
   | "PROVIDER_ERROR"
-  | "AUDIT_FAILURE";
+  | "AUDIT_FAILURE"
+  | "UNSUPPORTED_CAPABILITY";
 
 export interface GuardedTransferInput {
   agent_id: string;
@@ -29,11 +37,13 @@ export interface GuardedRefundInput {
 export interface GuardedOperationResult {
   [key: string]: unknown;
   status: GuardedOperationStatus;
+  provider: ProviderName;
   provider_status: string;
   provider_reference_id: string;
   idempotency_key: string;
   hedera_consensus_timestamp: string;
   hedera_sequence_number: string;
+  provider_metadata?: Record<string, unknown>;
 }
 
 export interface GuardedOperationErrorResult {

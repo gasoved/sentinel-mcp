@@ -1,9 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import type { GuardrailService } from "./budget.js";
-import type { CircleProvider } from "./circle.js";
-import { consoleLogger, type Logger } from "./logger.js";
 import type { PublishToolEvent } from "./hedera.js";
+import { consoleLogger, type Logger } from "./logger.js";
+import type { TreasuryProvider } from "./provider.js";
 import {
   guardedRefundSchema,
   guardedTransferSchema,
@@ -32,7 +32,7 @@ function toToolResponse(result: { [key: string]: unknown }) {
 export function createServer(
   guardrails: GuardrailService,
   publishToolEvent: PublishToolEvent,
-  circleProvider: CircleProvider,
+  treasuryProvider: TreasuryProvider,
   logger: Logger = consoleLogger
 ): McpServer {
   const server = new McpServer({
@@ -43,7 +43,7 @@ export function createServer(
     logger,
     guardrails,
     publishToolEvent,
-    circleProvider,
+    treasuryProvider,
     now: () => new Date()
   };
 
@@ -51,7 +51,8 @@ export function createServer(
     "guarded_transfer",
     {
       title: "Guarded Transfer",
-      description: "Move USDC from the configured Circle wallet to a destination address with Sentinel guardrails.",
+      description:
+        "Move USDC through the configured treasury provider to a destination address with Sentinel guardrails.",
       inputSchema: guardedTransferSchema.shape
     },
     async (input) => {
@@ -71,14 +72,18 @@ export function createServer(
     "guarded_refund",
     {
       title: "Guarded Refund",
-      description: "Create a guarded refund request against a provider transfer or payment identifier.",
+      description:
+        "Create a guarded refund request against a provider transfer or payment identifier when supported by the active treasury provider.",
       inputSchema: guardedRefundSchema.shape
     },
     async (input) => {
-      const result = await handleGuardedRefund(
-        dependencies,
-        parseGuardedRefundInput(input)
-      );
+      const parsed = parseGuardedRefundInput(input);
+
+      if ("error" in parsed) {
+        return toToolResponse(parsed);
+      }
+
+      const result = await handleGuardedRefund(dependencies, parsed);
 
       return toToolResponse(result);
     }
