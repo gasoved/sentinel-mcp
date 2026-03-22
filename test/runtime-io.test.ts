@@ -149,7 +149,7 @@ describe("server, cli, logger, and runtime helpers", () => {
     });
   });
 
-  it("builds CLI commands for status, reset-budget, verify, ping, tools, and call", async () => {
+  it("wires CLI commands to injected dependencies", async () => {
     const guardrails = {
       getStatus: vi.fn().mockResolvedValue({ ok: true }),
       resetBudget: vi.fn().mockResolvedValue(undefined)

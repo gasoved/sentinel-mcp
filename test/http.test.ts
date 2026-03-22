@@ -81,7 +81,7 @@ function createMockRequest(options: {
   };
 }
 
-describe("http transport server", () => {
+describe("http transport server routing", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.resetModules();
