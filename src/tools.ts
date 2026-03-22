@@ -4,6 +4,7 @@ import type { GuardrailService } from "./budget.js";
 import type { PublishToolEvent } from "./hedera.js";
 import { toAuditRecord } from "./hedera.js";
 import type { Logger } from "./logger.js";
+import type { TenantPolicyResolver } from "./policy.js";
 import type { TenantTreasuryProviderResolver } from "./providers.js";
 import { type TenantResolver, toTenantContext } from "./tenant.js";
 import type {
@@ -40,6 +41,7 @@ export interface ToolDependencies {
   guardrails: GuardrailService;
   publishToolEvent: PublishToolEvent;
   tenantResolver: TenantResolver;
+  policyResolver: TenantPolicyResolver;
   treasuryProviders: TenantTreasuryProviderResolver;
   now: () => Date;
 }
@@ -98,6 +100,18 @@ function unsupportedCapabilityResponse(
 ): GuardedOperationErrorResult {
   return {
     error: "UNSUPPORTED_CAPABILITY",
+    message,
+    idempotency_key: idempotencyKey,
+    retryable: false
+  };
+}
+
+function policyViolationResponse(
+  idempotencyKey: string,
+  message: string
+): GuardedOperationErrorResult {
+  return {
+    error: "POLICY_VIOLATION",
     message,
     idempotency_key: idempotencyKey,
     retryable: false
@@ -266,7 +280,15 @@ export async function handleGuardedTransfer(
   input: GuardedTransferInput
 ): Promise<GuardedOperationResponse> {
   const tenantId = dependencies.tenantResolver.resolveTenantId(input);
+  const policy = await dependencies.policyResolver.resolve(tenantId);
   const treasuryProvider = await dependencies.treasuryProviders.resolve(tenantId);
+
+  if (!policy.allowedProviders.includes(treasuryProvider.name)) {
+    return policyViolationResponse(
+      input.idempotency_key,
+      `Tenant "${tenantId}" does not allow provider "${treasuryProvider.name}".`
+    );
+  }
 
   if (!treasuryProvider.supports("stablecoin_transfer")) {
     return unsupportedCapabilityResponse(
@@ -289,7 +311,15 @@ export async function handleGuardedRefund(
   input: GuardedRefundInput
 ): Promise<GuardedOperationResponse> {
   const tenantId = dependencies.tenantResolver.resolveTenantId(input);
+  const policy = await dependencies.policyResolver.resolve(tenantId);
   const treasuryProvider = await dependencies.treasuryProviders.resolve(tenantId);
+
+  if (!policy.allowedProviders.includes(treasuryProvider.name)) {
+    return policyViolationResponse(
+      input.idempotency_key,
+      `Tenant "${tenantId}" does not allow provider "${treasuryProvider.name}".`
+    );
+  }
 
   if (!treasuryProvider.supports("stablecoin_refund")) {
     return unsupportedCapabilityResponse(

@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 
 import { MAX_TRANSACTIONS_PER_MINUTE } from "../src/budget.js";
 import { createHederaPublisher, hashToolEvent } from "../src/hedera.js";
+import { StaticTenantPolicyResolver } from "../src/policy.js";
 import {
   guardedRefundSchema,
   guardedTransferSchema,
@@ -277,6 +278,78 @@ describe("guarded tool handlers", () => {
       idempotency_key: "cae99289-b425-44bc-90f0-e55cae1d92a9",
       retryable: false
     });
+  });
+
+  it("returns POLICY_VIOLATION when tenant policy disallows the resolved provider for transfers", async () => {
+    const policyResolver = new StaticTenantPolicyResolver(
+      undefined,
+      new Map([["default", { allowedProviders: ["circle"] }]])
+    );
+    const { dependencies, treasuryProvider } = createToolDependencies(
+      1_700_000_000_000,
+      policyResolver
+    );
+    const beginRequestSpy = vi.spyOn(dependencies.guardrails, "beginRequest");
+    Object.assign(treasuryProvider, {
+      name: "coinbase",
+      capabilities: new Set(["stablecoin_transfer"])
+    });
+    vi.mocked(dependencies.treasuryProviders.resolve).mockResolvedValueOnce(
+      treasuryProvider
+    );
+
+    const result = await handleGuardedTransfer(dependencies, {
+      agent_id: "agent-a",
+      destination_address: "0x1111111111111111111111111111111111111111",
+      amount: 25,
+      idempotency_key: "f062bc6b-8c5b-47b0-a5bb-974df8463670"
+    });
+
+    expect(result).toEqual({
+      error: "POLICY_VIOLATION",
+      message: 'Tenant "default" does not allow provider "coinbase".',
+      idempotency_key: "f062bc6b-8c5b-47b0-a5bb-974df8463670",
+      retryable: false
+    });
+    expect(dependencies.publishToolEvent).not.toHaveBeenCalled();
+    expect(beginRequestSpy).not.toHaveBeenCalled();
+    expect(treasuryProvider.createTransfer).not.toHaveBeenCalled();
+  });
+
+  it("returns POLICY_VIOLATION when tenant policy disallows the resolved provider for refunds", async () => {
+    const policyResolver = new StaticTenantPolicyResolver(
+      undefined,
+      new Map([["default", { allowedProviders: ["circle"] }]])
+    );
+    const { dependencies, treasuryProvider } = createToolDependencies(
+      1_700_000_000_000,
+      policyResolver
+    );
+    const beginRequestSpy = vi.spyOn(dependencies.guardrails, "beginRequest");
+    Object.assign(treasuryProvider, {
+      name: "coinbase",
+      capabilities: new Set(["stablecoin_transfer", "stablecoin_refund"])
+    });
+    vi.mocked(dependencies.treasuryProviders.resolve).mockResolvedValueOnce(
+      treasuryProvider
+    );
+
+    const result = await handleGuardedRefund(dependencies, {
+      agent_id: "agent-a",
+      transfer_id: "payment_1",
+      amount: 10,
+      idempotency_key: "efacaa1e-e97b-4d51-a0f3-8d1b3289bcc0"
+    });
+
+    expect(result).toEqual({
+      error: "POLICY_VIOLATION",
+      message: 'Tenant "default" does not allow provider "coinbase".',
+      idempotency_key: "efacaa1e-e97b-4d51-a0f3-8d1b3289bcc0",
+      retryable: false
+    });
+    expect(dependencies.publishToolEvent).not.toHaveBeenCalled();
+    expect(beginRequestSpy).not.toHaveBeenCalled();
+    expect(treasuryProvider.createRefund).not.toHaveBeenCalled();
   });
 
   it("returns unsupported capability when provider does not support transfers", async () => {

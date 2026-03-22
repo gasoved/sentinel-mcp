@@ -1,7 +1,11 @@
 import { vi } from "vitest";
 
 import { createGuardrailService, type RedisClient } from "../src/budget.js";
-import { StaticTenantPolicyResolver } from "../src/policy.js";
+import {
+  DEFAULT_TENANT_POLICY,
+  type TenantPolicyResolver,
+  StaticTenantPolicyResolver
+} from "../src/policy.js";
 import { DefaultTenantResolver } from "../src/tenant.js";
 import type { ToolDependencies } from "../src/tools.js";
 
@@ -164,7 +168,10 @@ export class MemoryRedis implements RedisClient {
   }
 }
 
-export function createToolDependencies(nowMs = 1_700_000_000_000): {
+export function createToolDependencies(
+  nowMs = 1_700_000_000_000,
+  policyResolver: TenantPolicyResolver = new StaticTenantPolicyResolver()
+): {
   redis: MemoryRedis;
   treasuryProvider: {
     name: "circle";
@@ -204,7 +211,7 @@ export function createToolDependencies(nowMs = 1_700_000_000_000): {
       logger: { info: vi.fn(), error: vi.fn() },
       guardrails: createGuardrailService(
         redis,
-        new StaticTenantPolicyResolver(),
+        policyResolver,
         () => nowMs
       ),
       publishToolEvent: vi.fn().mockResolvedValue({
@@ -213,6 +220,7 @@ export function createToolDependencies(nowMs = 1_700_000_000_000): {
         hedera_sequence_number: "44"
       }),
       tenantResolver: new DefaultTenantResolver(),
+      policyResolver,
       treasuryProviders: {
         resolve: vi.fn().mockResolvedValue(treasuryProvider)
       },

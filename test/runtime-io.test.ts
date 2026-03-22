@@ -45,6 +45,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       dependencies.guardrails,
       dependencies.publishToolEvent,
       dependencies.tenantResolver,
+      dependencies.policyResolver,
       dependencies.treasuryProviders,
       dependencies.logger
     );

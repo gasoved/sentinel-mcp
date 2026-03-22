@@ -45,6 +45,7 @@ export async function createRuntime(config = loadConfig()) {
     guardrails,
     publishToolEvent,
     tenantResolver,
+    policyResolver,
     treasuryProviders
   );
 
