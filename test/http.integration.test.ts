@@ -61,7 +61,6 @@ async function listen(
 }
 
 describe("HTTP transport integration", () => {
-  const socketTestsEnabled = process.env.SENTINEL_ENABLE_SOCKET_TESTS === "1";
   const clients: Client[] = [];
   const transports: StreamableHTTPClientTransport[] = [];
   const handles: Array<{ close(): Promise<void> }> = [];
@@ -75,59 +74,59 @@ describe("HTTP transport integration", () => {
     handles.length = 0;
   });
 
-  it.runIf(socketTestsEnabled)(
+  it(
     "serves real MCP traffic over Streamable HTTP with the SDK client",
     async () => {
       const { dependencies } = createToolDependencies();
       const handle = await createHttpTransportServer(
         () =>
-        createServer(
-          dependencies.guardrails,
-          dependencies.publishToolEvent,
-          dependencies.tenantResolver,
-          dependencies.policyResolver,
-          dependencies.treasuryProviders,
-          dependencies.logger
-        ),
-      createBaseConfig()
-    );
-    handles.push(handle);
+          createServer(
+            dependencies.guardrails,
+            dependencies.publishToolEvent,
+            dependencies.tenantResolver,
+            dependencies.policyResolver,
+            dependencies.treasuryProviders,
+            dependencies.logger
+          ),
+        createBaseConfig()
+      );
+      handles.push(handle);
 
-    const port = await listen(handle.server);
-    const transport = new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${port}/mcp`)
-    );
-    transports.push(transport);
+      const port = await listen(handle.server);
+      const transport = new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${port}/mcp`)
+      );
+      transports.push(transport);
 
-    const client = new Client({
-      name: "sentinel-http-test",
-      version: "0.1.0"
-    });
-    clients.push(client);
-    await client.connect(transport);
+      const client = new Client({
+        name: "sentinel-http-test",
+        version: "0.1.0"
+      });
+      clients.push(client);
+      await client.connect(transport);
 
-    const tools = await client.listTools();
-    const result = await client.callTool({
-      name: "guarded_transfer",
-      arguments: {
-        agent_id: "agent-http",
-        destination_address: "0x1111111111111111111111111111111111111111",
-        amount: 25,
-        idempotency_key: "c51711a5-6ff3-48c3-a4d1-b9e3205b8c73"
-      }
-    });
+      const tools = await client.listTools();
+      const result = await client.callTool({
+        name: "guarded_transfer",
+        arguments: {
+          agent_id: "agent-http",
+          destination_address: "0x1111111111111111111111111111111111111111",
+          amount: 25,
+          idempotency_key: "c51711a5-6ff3-48c3-a4d1-b9e3205b8c73"
+        }
+      });
 
-    expect(tools.tools.map((tool) => tool.name)).toEqual([
-      "guarded_transfer",
-      "guarded_refund"
-    ]);
-    expect(result.isError).toBe(false);
-    expect(result.structuredContent).toMatchObject({
-      status: "PENDING",
-      tenant_id: "default",
-      provider: "circle",
-      hedera_sequence_number: "44"
-    });
+      expect(tools.tools.map((tool) => tool.name)).toEqual([
+        "guarded_transfer",
+        "guarded_refund"
+      ]);
+      expect(result.isError).toBe(false);
+      expect(result.structuredContent).toMatchObject({
+        status: "PENDING",
+        tenant_id: "default",
+        provider: "circle",
+        hedera_sequence_number: "44"
+      });
     },
     15_000
   );
