@@ -1,9 +1,17 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Timestamp, TopicMessageSubmitTransaction } from "@hashgraph/sdk";
 
-import { createCli } from "../src/cli.js";
+import {
+  createCli,
+  createMcpClientSession,
+  getDefaultMcpServerParameters,
+  parseJsonInput
+} from "../src/cli.js";
 import { consoleLogger } from "../src/logger.js";
 import { createServer } from "../src/server.js";
 import { createToolDependencies } from "./support.js";
@@ -94,12 +102,20 @@ describe("server, cli, logger, and runtime helpers", () => {
     });
   });
 
-  it("builds CLI commands for status, reset-budget, and verify", async () => {
+  it("builds CLI commands for status, reset-budget, verify, ping, tools, and call", async () => {
     const guardrails = {
       getStatus: vi.fn().mockResolvedValue({ ok: true }),
       resetBudget: vi.fn().mockResolvedValue(undefined)
     };
     const verifyMessage = vi.fn().mockResolvedValue({ verified: true });
+    const createClient = vi.fn().mockResolvedValue({
+      ping: vi.fn().mockResolvedValue({ ok: true }),
+      listTools: vi.fn().mockResolvedValue({
+        tools: [{ name: "guarded_transfer", description: "Transfer" }]
+      }),
+      callTool: vi.fn().mockResolvedValue({ content: [{ type: "text", text: "{}" }] }),
+      close: vi.fn().mockResolvedValue(undefined)
+    });
     const config = {
       hederaMirrorNodeUrl: "https://mirror.test",
       provider: "circle",
@@ -112,7 +128,7 @@ describe("server, cli, logger, and runtime helpers", () => {
       circleChain: "ETH",
       coinbaseNetwork: "base-sepolia"
     } as const;
-    const cli = createCli(config, guardrails, verifyMessage);
+    const cli = createCli(config, guardrails, verifyMessage, createClient);
 
     await cli.parseAsync(["node", "sentinel", "status", "--agent-id", "agent-a"]);
     await cli.parseAsync([
@@ -123,6 +139,16 @@ describe("server, cli, logger, and runtime helpers", () => {
       "agent-a"
     ]);
     await cli.parseAsync(["node", "sentinel", "verify", "0.0.2", "42"]);
+    await cli.parseAsync(["node", "sentinel", "ping"]);
+    await cli.parseAsync(["node", "sentinel", "tools"]);
+    await cli.parseAsync([
+      "node",
+      "sentinel",
+      "call",
+      "guarded_transfer",
+      "--input",
+      "{\"agent_id\":\"agent-a\"}"
+    ]);
 
     expect(guardrails.getStatus).toHaveBeenCalledWith("agent-a");
     expect(guardrails.resetBudget).toHaveBeenCalledWith("agent-a");
@@ -131,7 +157,76 @@ describe("server, cli, logger, and runtime helpers", () => {
       "0.0.2",
       "42"
     );
+    expect(createClient).toHaveBeenCalledTimes(3);
+    expect(createClient.mock.calls[0]?.[0]).toMatchObject({
+      command: process.execPath
+    });
+    await expect(createClient.mock.results[0]?.value).resolves.toMatchObject({
+      ping: expect.any(Function)
+    });
     expect(console.log).toHaveBeenCalled();
+  });
+
+  it("rejects invalid CLI call input combinations", async () => {
+    const inputFile = join(tmpdir(), `sentinel-call-${crypto.randomUUID()}.json`);
+    writeFileSync(inputFile, "{}");
+    const cli = createCli(
+      {
+        hederaMirrorNodeUrl: "https://mirror.test",
+        provider: "circle",
+        redisUrl: "redis://127.0.0.1:6379",
+        hederaNetwork: "testnet",
+        hederaOperatorId: "0.0.1",
+        hederaOperatorKey: "key",
+        hederaTopicId: "0.0.2",
+        circleEnvironment: "sandbox",
+        circleChain: "ETH",
+        coinbaseNetwork: "base-sepolia"
+      } as const,
+      {
+        getStatus: vi.fn(),
+        resetBudget: vi.fn()
+      },
+      vi.fn(),
+      vi.fn()
+    );
+    cli.exitOverride();
+
+    await expect(
+      cli.parseAsync([
+        "node",
+        "sentinel",
+        "call",
+        "guarded_transfer",
+        "--input",
+        "{}",
+        "--input-file",
+        inputFile
+      ])
+    ).rejects.toThrow("Use either --input or --input-file, not both.");
+
+    await expect(
+      cli.parseAsync([
+        "node",
+        "sentinel",
+        "call",
+        "guarded_transfer",
+        "--input",
+        "{bad json}"
+      ])
+    ).rejects.toThrow();
+
+    rmSync(inputFile, { force: true });
+  });
+
+  it("normalizes non-Error JSON parse failures", () => {
+    const parseSpy = vi.spyOn(JSON, "parse").mockImplementationOnce(() => {
+      throw "bad";
+    });
+
+    expect(() => parseJsonInput("{}")).toThrow("Invalid JSON input.");
+
+    parseSpy.mockRestore();
   });
 
   it("writes to stdout and stderr through the console logger", () => {
@@ -248,6 +343,213 @@ describe("server, cli, logger, and runtime helpers", () => {
     process.argv = originalArgv;
     expect(console.log).toHaveBeenCalled();
     expect(quit).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves default MCP server parameters for dist and tsx entrypoints", () => {
+    const baseDir = `${tmpdir()}/sentinel-cli-test-${crypto.randomUUID()}`;
+    const distDir = join(baseDir, "dist");
+    const nodeModulesBin = join(baseDir, "node_modules", ".bin");
+    mkdirSync(distDir, { recursive: true });
+    writeFileSync(join(distDir, "index.js"), "console.log('server');");
+
+    const distParams = getDefaultMcpServerParameters(baseDir, { TEST_ENV: "1" });
+
+    expect(distParams).toMatchObject({
+      command: process.execPath,
+      args: [join(baseDir, "dist", "index.js")],
+      cwd: baseDir,
+      env: { TEST_ENV: "1" }
+    });
+
+    rmSync(distDir, { recursive: true, force: true });
+    mkdirSync(nodeModulesBin, { recursive: true });
+    writeFileSync(join(nodeModulesBin, "tsx"), "#!/bin/sh\n");
+
+    const tsxParams = getDefaultMcpServerParameters(baseDir, { TEST_ENV: "1" });
+
+    expect(tsxParams).toMatchObject({
+      command: join(baseDir, "node_modules", ".bin", "tsx"),
+      args: [join(baseDir, "src", "index.ts")]
+    });
+
+    rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  it("throws when no default MCP server entrypoint can be found", () => {
+    const baseDir = `${tmpdir()}/sentinel-cli-empty-${crypto.randomUUID()}`;
+    mkdirSync(baseDir, { recursive: true });
+
+    expect(() => getDefaultMcpServerParameters(baseDir, { TEST_ENV: "1" })).toThrow(
+      "Unable to locate an MCP server entrypoint."
+    );
+
+    rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  it("creates an MCP client session over stdio transport", async () => {
+    const connect = vi.fn().mockResolvedValue(undefined);
+    const ping = vi.fn().mockResolvedValue({ pong: true });
+    const listTools = vi.fn().mockResolvedValue({ tools: [] });
+    const callTool = vi.fn().mockResolvedValue({ ok: true });
+    const close = vi.fn().mockResolvedValue(undefined);
+
+    vi.doMock("@modelcontextprotocol/sdk/client/index.js", () => ({
+      Client: vi.fn().mockImplementation(() => ({
+        connect,
+        ping,
+        listTools,
+        callTool
+      }))
+    }));
+    vi.doMock("@modelcontextprotocol/sdk/client/stdio.js", () => ({
+      StdioClientTransport: vi.fn().mockImplementation(() => ({ close }))
+    }));
+
+    const { createMcpClientSession: createSession } = await import("../src/cli.js");
+    const session = await createSession({
+      command: "node",
+      args: ["dist/index.js"]
+    });
+
+    expect(await session.ping()).toEqual({ pong: true });
+    expect(await session.listTools()).toEqual({ tools: [] });
+    expect(
+      await session.callTool({ name: "guarded_transfer", arguments: { amount: 1 } })
+    ).toEqual({ ok: true });
+    await session.close();
+
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes explicit MCP server overrides through the CLI", async () => {
+    const createClient = vi.fn().mockResolvedValue({
+      ping: vi.fn().mockResolvedValue({ ok: true }),
+      listTools: vi.fn().mockResolvedValue({ tools: [] }),
+      callTool: vi.fn().mockResolvedValue({ ok: true }),
+      close: vi.fn().mockResolvedValue(undefined)
+    });
+    const cli = createCli(
+      {
+        hederaMirrorNodeUrl: "https://mirror.test",
+        provider: "circle",
+        redisUrl: "redis://127.0.0.1:6379",
+        hederaNetwork: "testnet",
+        hederaOperatorId: "0.0.1",
+        hederaOperatorKey: "key",
+        hederaTopicId: "0.0.2",
+        circleEnvironment: "sandbox",
+        circleChain: "ETH",
+        coinbaseNetwork: "base-sepolia"
+      } as const,
+      {
+        getStatus: vi.fn(),
+        resetBudget: vi.fn()
+      },
+      vi.fn(),
+      createClient
+    );
+
+    await cli.parseAsync([
+      "node",
+      "sentinel",
+      "--server-command",
+      "custom-server",
+      "--server-arg",
+      "--stdio",
+      "--server-cwd",
+      "/tmp/custom",
+      "ping"
+    ]);
+
+    expect(createClient).toHaveBeenCalledWith({
+      command: "custom-server",
+      args: ["--stdio"],
+      cwd: "/tmp/custom",
+      env: expect.any(Object)
+    });
+  });
+
+  it("uses default cwd and empty arguments when calling tools without overrides", async () => {
+    const createClient = vi.fn().mockResolvedValue({
+      ping: vi.fn().mockResolvedValue({ ok: true }),
+      listTools: vi.fn().mockResolvedValue({ tools: [] }),
+      callTool: vi.fn().mockResolvedValue({ ok: true }),
+      close: vi.fn().mockResolvedValue(undefined)
+    });
+    const cli = createCli(
+      {
+        hederaMirrorNodeUrl: "https://mirror.test",
+        provider: "circle",
+        redisUrl: "redis://127.0.0.1:6379",
+        hederaNetwork: "testnet",
+        hederaOperatorId: "0.0.1",
+        hederaOperatorKey: "key",
+        hederaTopicId: "0.0.2",
+        circleEnvironment: "sandbox",
+        circleChain: "ETH",
+        coinbaseNetwork: "base-sepolia"
+      } as const,
+      {
+        getStatus: vi.fn(),
+        resetBudget: vi.fn()
+      },
+      vi.fn(),
+      createClient
+    );
+
+    await cli.parseAsync(["node", "sentinel", "call", "guarded_transfer"]);
+
+    expect(createClient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: process.execPath,
+        cwd: process.cwd()
+      })
+    );
+  });
+
+  it("uses default cwd when a server command override omits --server-cwd", async () => {
+    const createClient = vi.fn().mockResolvedValue({
+      ping: vi.fn().mockResolvedValue({ ok: true }),
+      listTools: vi.fn().mockResolvedValue({ tools: [] }),
+      callTool: vi.fn().mockResolvedValue({ ok: true }),
+      close: vi.fn().mockResolvedValue(undefined)
+    });
+    const cli = createCli(
+      {
+        hederaMirrorNodeUrl: "https://mirror.test",
+        provider: "circle",
+        redisUrl: "redis://127.0.0.1:6379",
+        hederaNetwork: "testnet",
+        hederaOperatorId: "0.0.1",
+        hederaOperatorKey: "key",
+        hederaTopicId: "0.0.2",
+        circleEnvironment: "sandbox",
+        circleChain: "ETH",
+        coinbaseNetwork: "base-sepolia"
+      } as const,
+      {
+        getStatus: vi.fn(),
+        resetBudget: vi.fn()
+      },
+      vi.fn(),
+      createClient
+    );
+
+    await cli.parseAsync([
+      "node",
+      "sentinel",
+      "--server-command",
+      "custom-server",
+      "tools"
+    ]);
+
+    expect(createClient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: "custom-server",
+        cwd: process.cwd()
+      })
+    );
   });
 
   it("runs the server main helper and connects the stdio transport", async () => {

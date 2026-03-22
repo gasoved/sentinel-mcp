@@ -1,6 +1,6 @@
 # Sentinel MCP
 
-Sentinel MCP is a TypeScript MCP server for guarded crypto treasury operations. It sits between an autonomous agent and a treasury provider, applies Redis-backed guardrails, notarizes every successful intent hash to Hedera Consensus Service, and exposes a small diagnostics CLI for humans.
+Sentinel MCP is a TypeScript MCP server for guarded crypto treasury operations. It sits between an autonomous agent and a treasury provider, applies Redis-backed guardrails, notarizes every successful intent hash to Hedera Consensus Service, and exposes a CLI for both human diagnostics and direct MCP JSON-RPC debugging.
 
 ## What It Does
 
@@ -14,7 +14,7 @@ Sentinel MCP is a TypeScript MCP server for guarded crypto treasury operations. 
   - `5` transactions per rolling minute
 - Hashes canonical intent payloads with SHA-256 and submits them to Hedera HCS before provider execution
 - Supports multiple providers behind a normalized capability layer
-- Ships a CLI for status, budget reset, and Hedera verification
+- Ships a CLI for status, budget reset, Hedera verification, and direct MCP tool calls over stdio
 - Enforces `100%` coverage for the `src/` runtime tree via Vitest
 
 ## Provider Model
@@ -145,6 +145,9 @@ CLI:
 npm run cli -- status --agent-id agent-a
 npm run cli -- reset-budget --agent-id agent-a
 npm run cli -- verify 0.0.67890 42
+npm run cli -- ping
+npm run cli -- tools
+npm run cli -- call guarded_transfer --input '{"agent_id":"agent-a","destination_address":"0x1111111111111111111111111111111111111111","amount":25.5,"idempotency_key":"8fc148c1-bfc9-4d4b-b38c-03d032521861"}'
 ```
 
 ## MCP Tool Contracts
@@ -305,6 +308,17 @@ Coinbase:
   - deletes the rolling amount and rate windows for the agent
 - `sentinel verify <topicId> <sequenceNumber>`
   - fetches a Hedera mirror node topic message by topic and sequence number
+- `sentinel ping`
+  - opens an MCP stdio session and executes the JSON-RPC ping handshake against the server
+- `sentinel tools`
+  - opens an MCP stdio session and lists the tools exposed by the server over JSON-RPC
+- `sentinel call <toolName> [--input <json> | --input-file <path>]`
+  - opens an MCP stdio session and invokes the exact MCP tool method an agent would call
+- Global MCP debug flags:
+  - `--server-command <command>`
+  - `--server-arg <arg>`
+  - `--server-cwd <cwd>`
+  - use these to point the CLI at a custom server process instead of the default local `dist/index.js` or `src/index.ts`
 
 ## Project Structure
 
