@@ -1,8 +1,8 @@
 {
   "name": "sentinel-mcp",
   "version": "0.1.0",
-  "private": true,
-  "description": "MCP proxy server with guarded payment tools.",
+  "description": "Guarded MCP server for crypto treasury operations with Redis guardrails, Hedera audit logging, and Circle/Coinbase providers.",
+  "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

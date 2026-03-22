@@ -4,6 +4,8 @@ Sentinel MCP is a TypeScript MCP server for guarded crypto treasury operations. 
 
 The runtime is tenant-aware, but single-tenant usage stays simple: if a request does not specify a tenant, Sentinel resolves it into the default tenant from configuration and keeps the original `.env`-driven setup path intact. Sentinel supports both `stdio` and Streamable HTTP transports: `stdio` remains available for local subprocess flows, while Streamable HTTP is the recommended remote transport.
 
+Sentinel is intended for engineering evaluation and controlled deployments; production use should include independent security review and provider-specific operational hardening.
+
 ## What It Does
 
 - Exposes two MCP tools:
@@ -26,6 +28,10 @@ The runtime is tenant-aware, but single-tenant usage stays simple: if a request 
 - [Deployment](docs/deployment.md)
 - [Hardening Notes](docs/hardening.md)
 - [Testing](docs/testing.md)
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ## Provider Model
 
