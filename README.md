@@ -24,6 +24,7 @@ The runtime is tenant-aware, but single-tenant usage stays simple: if a request 
 
 - [Architecture](docs/architecture.md)
 - [Deployment](docs/deployment.md)
+- [Hardening Notes](docs/hardening.md)
 - [Testing](docs/testing.md)
 
 ## Provider Model
